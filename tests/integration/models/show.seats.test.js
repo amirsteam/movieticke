@@ -184,23 +184,27 @@ describe('Show.lockSeats', () => {
     const doc = await reload(show);
     expectConsistent(doc);
 
-    const claimed = new Map();
-    results.forEach((result, i) => {
+    const outcomes = results.map((result, i) => {
       const { userId, labels: wanted } = requests[i];
-      const heldByCaller = wanted.filter((l) => userId.equals(seat(doc, l).lockedBy));
-      if (result.success) {
-        expect(heldByCaller).toEqual(wanted); // got every seat it asked for
-        wanted.forEach((l) => {
-          expect(claimed.has(l)).toBe(false); // nobody else won this seat
-          claimed.set(l, i);
-        });
-      } else {
-        expect(heldByCaller).toEqual([]); // and a loser holds none
-        expect(result.unavailable.length).toBeGreaterThan(0);
-      }
+      return {
+        success: result.success,
+        wanted,
+        held: wanted.filter((l) => userId.equals(seat(doc, l).lockedBy)),
+        unavailable: result.unavailable,
+      };
     });
-    expect(results.some((r) => r.success)).toBe(true);
-    expect(doc.lockedSeats).toBe(claimed.size);
+    const winners = outcomes.filter((o) => o.success);
+    const losers = outcomes.filter((o) => !o.success);
+    const wonSeats = winners.flatMap((o) => o.wanted);
+
+    expect(winners.length).toBeGreaterThan(0);
+    // every winner holds every seat it asked for, every loser holds none and was told why
+    expect(winners.map((o) => o.held)).toEqual(winners.map((o) => o.wanted));
+    expect(losers.map((o) => o.held)).toEqual(losers.map(() => []));
+    expect(losers.filter((o) => o.unavailable.length === 0)).toEqual([]);
+    // no seat was won twice, and the counter agrees
+    expect(new Set(wonSeats).size).toBe(wonSeats.length);
+    expect(doc.lockedSeats).toBe(wonSeats.length);
   });
 });
 

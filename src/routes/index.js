@@ -54,17 +54,17 @@ router.get('/health', (req, res) => {
 // Mount feature routes
 const authRoutes = require('./auth.routes');
 const adminRoutes = require('./admin.routes');
+const movieRoutes = require('./movie.routes');
 
 router.use('/auth', authRoutes);
 router.use('/admin', adminRoutes);
+router.use('/movies', movieRoutes);
 
 // TODO: Mount additional routes as they are implemented
-// const movieRoutes = require('./movie.routes');
 // const cinemaRoutes = require('./cinema.routes');
 // const showRoutes = require('./show.routes');
 // const bookingRoutes = require('./booking.routes');
 // const paymentRoutes = require('./payment.routes');
-// router.use('/movies', movieRoutes);
 // router.use('/cinemas', cinemaRoutes);
 // router.use('/shows', showRoutes);
 // router.use('/bookings', bookingRoutes);

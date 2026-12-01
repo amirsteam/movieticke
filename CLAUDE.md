@@ -28,13 +28,13 @@ npm run db:sync-indexes  # make a real DB's indexes match the schemas; DROPS und
 
 There is no build step; the app is plain CommonJS and runs from `src/`. CI (`.github/workflows/ci.yml`) runs `npm ci`, lint and test on Node 24 and 26 (the supported LTS lines).
 
-Smoke check once running: `GET /health` and `GET /api/v1`. The auth and admin API (tokens, sessions, error shape, rate limits, mail config, curl flows) is documented in [docs/AUTH_API.md](docs/AUTH_API.md).
+Smoke check once running: `GET /health` and `GET /api/v1`. API docs per module: [docs/AUTH_API.md](docs/AUTH_API.md) (auth, admin, error shape, tokens, rate limits, mail config) and [docs/MOVIES_API.md](docs/MOVIES_API.md).
 
 ### Tests
 
 - `jest.config.js` → `tests/setup/globalSetup.js` starts one single-node `MongoMemoryReplSet` per run (transactions work; the mongod binary is downloaded on first use). `tests/setup/env.js` sets `NODE_ENV=test` and the env vars `src/config` needs before anything loads. `tests/setup/db.js` connects mongoose to a per-worker database and empties every collection after each test.
 - Integration tests use `request(createApp())` from supertest. Never start `server.js` in tests.
-- `tests/helpers`: `createUser({ role, password, ...fields })` inserts a user directly (low-cost bcrypt hash, skips the save hook; password defaults to `DEFAULT_PASSWORD`), `authHeader(user)` signs a real access token, `registerPayload()`, `expectError(res, status)` (asserts status and the `{ success: false, message }` body), `mail` (`clear()`, `sentTo(email)`, `linkToken(email, 'verify-email'|'reset-password')`, reading MailService's in-memory test outbox), and `createShow({ seatCount, seatLabels, ...fields })` (an open show with seats A1..An and random movie/cinema/hall ids).
+- `tests/helpers`: `createUser({ role, password, ...fields })` inserts a user directly (low-cost bcrypt hash, skips the save hook; password defaults to `DEFAULT_PASSWORD`), `authHeader(user)` signs a real access token, `registerPayload()`, `expectError(res, status)` (asserts status and the `{ success: false, message }` body), `mail` (`clear()`, `sentTo(email)`, `linkToken(email, 'verify-email'|'reset-password')`, reading MailService's in-memory test outbox), and `createShow({ seatCount, seatLabels, ...fields })` (an open show with seats A1..An and random movie/cinema/hall ids), and `createMovie(fields)` (an active Nepali drama, now showing).
 - Known bugs can be pinned with `test.failing` tests that describe the correct behaviour, with a comment naming the milestone that fixes them. When a fix lands, Jest reports that test as failing; change it to a plain `test`. None are open after Milestone 2.
 - Rate limiters are skipped under `NODE_ENV=test`.
 - Model tests live in `tests/integration/models/`. `indexes.test.js` fails if an index key pattern is declared twice or `syncIndexes()` errors, and `tests/setup/db.js` fails a test file whose index build errors.
@@ -75,7 +75,9 @@ Cross-cutting pieces:
 - **Generated IDs** (`Booking.bookingNumber` `BKG-YYYYMMDD-XXXXXX`, `Payment.transactionId` `TXN-YYYYMMDD-XXXXXXXXXX`) are set in `pre('validate')` hooks via `utils/identifiers.js` (crypto random, UTC date), unless supplied.
 - **Booking expiry is a status change**: `expiresAt` is the payment deadline of a pending booking. There is no TTL index; the expiry job (Milestone 8) sets `status: 'expired'` and releases seats.
 - **Cinema `location.coordinates`** is an optional GeoJSON Point (`[lng, lat]`, range-validated) with no default, backed by the single 2dsphere index on `location.coordinates`.
-- **Indexes are declared once**: either `unique`/`index` on the field or `schema.index()`, never both (`indexes.test.js` enforces it).
+- **Indexes are declared once**: either `unique`/`index` on the field or `schema.index()`, never both (`indexes.test.js` enforces it). After changing an index's keys or options, existing databases need `npm run db:sync-indexes`.
+- **Text indexes and `language`**: MongoDB reads a document field named `language` as its text-search language. Any text index on a model with a `language` field (Movie, and Show if one is ever added) must set `language_override` to an unused field, as Movie's does.
+- **Slugs**: `utils/slug.js` `slugify()`; services make them unique with a numeric suffix (`MovieService.withUniqueSlug`, retrying on a duplicate-key race) and keep them stable on edits.
 
 The design rationale and the full flows are in [docs/DATABASE_DESIGN.md](docs/DATABASE_DESIGN.md), [docs/BOOKING_FLOW.md](docs/BOOKING_FLOW.md) (planned booking/payment endpoints and state transitions) and [docs/SCHEMA_QUICK_REFERENCE.md](docs/SCHEMA_QUICK_REFERENCE.md). [docs/PROJECT_STATUS.md](docs/PROJECT_STATUS.md) overstates what is finished; trust the code and the implementation plan over it.
 

@@ -13,7 +13,13 @@ const AUDIT_ACTIONS = [
   'user.role_change',
   'user.deactivate',
   'user.activate',
+  'movie.create',
+  'movie.update',
+  'movie.status_change',
+  'movie.delete',
 ];
+
+const AUDIT_TARGET_TYPES = ['User', 'Movie'];
 
 const auditLogSchema = new mongoose.Schema(
   {
@@ -33,7 +39,7 @@ const auditLogSchema = new mongoose.Schema(
     },
     targetType: {
       type: String,
-      enum: ['User'],
+      enum: AUDIT_TARGET_TYPES,
       required: true,
     },
     target: {

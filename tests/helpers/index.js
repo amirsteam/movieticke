@@ -81,6 +81,28 @@ const createShow = async ({ seatCount = 10, seatLabels, ...overrides } = {}) => 
   });
 };
 
+/**
+ * Insert a Movie directly (default: an active, released Nepali drama now showing).
+ * @param {Object} [overrides] - any Movie fields
+ */
+const createMovie = async (overrides = {}) => {
+  const Movie = require('../../src/models/Movie.model');
+  const n = nextSequence();
+  return Movie.create({
+    title: `Test Movie ${n}`,
+    description: 'A test movie.',
+    duration: 120,
+    releaseDate: new Date(Date.now() - 7 * 24 * 60 * 60 * 1000),
+    language: 'Nepali',
+    genre: ['Drama'],
+    rating: 'U',
+    director: 'Test Director',
+    poster: 'https://example.com/poster.jpg',
+    status: 'now_showing',
+    ...overrides,
+  });
+};
+
 /** A valid body for POST /auth/register. */
 const registerPayload = (overrides = {}) => ({
   firstName: 'Ram',
@@ -119,6 +141,7 @@ module.exports = {
   DEFAULT_PASSWORD,
   createUser,
   createShow,
+  createMovie,
   authHeader,
   registerPayload,
   expectError,

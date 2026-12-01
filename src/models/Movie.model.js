@@ -1,5 +1,14 @@
 const mongoose = require('mongoose');
 const softDelete = require('./plugins/softDelete');
+const { slugify } = require('../utils/slug');
+
+/** Allowed status changes (see MovieService.changeStatus). */
+const STATUS_TRANSITIONS = {
+  coming_soon: ['now_showing'],
+  now_showing: ['ended'],
+  ended: ['archived'],
+  archived: [],
+};
 
 /**
  * Movie Schema
@@ -201,13 +210,24 @@ movieSchema.index({ popularity: -1 });
 movieSchema.index({ isFeatured: 1, status: 1 });
 movieSchema.index({ createdAt: -1 });
 
-// Text search index for title and description
-movieSchema.index({
-  title: 'text',
-  titleNepali: 'text',
-  description: 'text',
-  tags: 'text',
-});
+// Text search index (GET /movies?q=). MongoDB treats a document field named `language` as
+// that document's text-search language, and rejects values like 'Nepali' on insert, so the
+// override is pointed at a field that never exists. 'none' = no stemming or stop words,
+// which suits mixed Nepali/English titles. Titles weigh most.
+movieSchema.index(
+  {
+    title: 'text',
+    titleNepali: 'text',
+    description: 'text',
+    tags: 'text',
+  },
+  {
+    name: 'movie_text_search',
+    default_language: 'none',
+    language_override: 'textSearchLanguage',
+    weights: { title: 10, titleNepali: 10, tags: 5, description: 1 },
+  }
+);
 
 // =====================================
 // Virtual Fields
@@ -241,33 +261,19 @@ movieSchema.virtual('isComingSoon').get(function () {
 // Middleware (Hooks)
 // =====================================
 
-// Generate slug before saving
-movieSchema.pre('save', function (next) {
-  if (this.isModified('title') && !this.slug) {
-    this.slug = this.title
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/(^-|-$)/g, '');
-
-    // Add ID suffix to ensure uniqueness
-    if (this._id) {
-      this.slug = `${this.slug}-${this._id.toString().slice(-6)}`;
-    }
+// Fallback slug for documents created outside MovieService (which assigns readable,
+// de-duplicated slugs): the title plus the id suffix, so it is unique without a lookup.
+movieSchema.pre('validate', function () {
+  if (!this.slug && this.title) {
+    this.slug = `${slugify(this.title, { fallback: 'movie' })}-${this._id.toString().slice(-6)}`;
   }
-  next();
 });
 
-// Update status based on release date
-movieSchema.pre('save', function (next) {
-  const now = new Date();
-  const releaseDate = new Date(this.releaseDate);
-
-  // Auto-update status if coming soon movie has been released
-  if (this.status === 'coming_soon' && releaseDate <= now) {
+// A coming_soon movie whose release date has passed is saved as now_showing
+movieSchema.pre('save', function () {
+  if (this.status === 'coming_soon' && this.releaseDate && this.releaseDate <= new Date()) {
     this.status = 'now_showing';
   }
-
-  next();
 });
 
 // Soft delete: find*/countDocuments hide inactive movies unless { includeInactive: true }
@@ -372,3 +378,4 @@ movieSchema.statics.search = function (query) {
 const Movie = mongoose.model('Movie', movieSchema);
 
 module.exports = Movie;
+module.exports.STATUS_TRANSITIONS = STATUS_TRANSITIONS;

@@ -17,7 +17,7 @@ This plan takes the repo from its current state (scaffold, 7 models, auth module
 | 0 | Tooling and test harness | — | ☑ |
 | 1 | Data-layer correctness fixes | 0 | ☑ |
 | 2 | Auth hardening and completion | 0 | ☑ |
-| 3 | Movies module | 1, 2 | ☐ |
+| 3 | Movies module | 1, 2 | ☑ |
 | 4 | Cinemas and halls module | 1, 2 | ☐ |
 | 5 | Shows and seat map | 3, 4 | ☐ |
 | 6 | Seat locking and booking creation | 5 | ☐ |
@@ -175,6 +175,8 @@ Write integration tests for every behaviour above and remove all remaining test.
 6. Status transitions validated (`coming_soon → now_showing → ended`). Block deleting a movie that has future shows (check through `Show` once Milestone 5 exists; leave a TODO-free guard that queries the Show model now).
 
 **Done when:** endpoint tests pass for each role and filter, and `docs/MOVIES_API.md` exists.
+
+**Done (notes for later milestones):** the Movie text index had a latent bug: MongoDB treats a document field named `language` as the text-search language, so every movie in Nepali, Hindi, ... failed to insert once the index existed. The index now sets `language_override` to an unused field and `default_language: 'none'`; existing databases must run `npm run db:sync-indexes`. Transitions also allow `ended → archived`; archived movies are hidden from `GET /movies` by default. Movie admin actions are audited (`movie.*`). A `coming_soon` movie only becomes `now_showing` when it is saved after its release date: Milestone 8 should add a daily job that promotes released movies. `tests/helpers` has `createMovie()`.
 
 #### Prompt
 

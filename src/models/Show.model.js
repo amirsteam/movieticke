@@ -459,11 +459,12 @@ showSchema.plugin(softDelete);
  * Seats of this show as currently stored (not the possibly stale in-memory copy).
  * @returns {Promise<Array|null>} null when the show no longer exists
  */
-showSchema.methods.fetchCurrentSeats = async function () {
+showSchema.methods.fetchCurrentSeats = async function (session) {
   const doc = await this.constructor
     .findById(this._id)
     .setOptions({ includeInactive: true })
     .select('seats isActive status startTime')
+    .session(session || null)
     .lean();
   if (!doc) return null;
   return {
@@ -637,11 +638,18 @@ showSchema.methods.releaseExpiredLocks = async function () {
  * @param {string[]} seatLabels
  * @param {string|ObjectId} userId
  * @param {string|ObjectId} bookingId - stored as bookedBy on each seat
+ * @param {{session?: import('mongoose').ClientSession, revenue?: number}} [options]
+ *   session: run inside a transaction; revenue: NPR added to the show's revenue
  * @returns {Promise<{success: boolean, confirmed: string[], unavailable: string[]}>}
  *   On failure `unavailable` lists the seats this user no longer holds; nothing was changed.
  * @throws {ValidationError} for an empty selection or duplicates
  */
-showSchema.methods.confirmBooking = async function (seatLabels, userId, bookingId) {
+showSchema.methods.confirmBooking = async function (
+  seatLabels,
+  userId,
+  bookingId,
+  { session, revenue = 0 } = {}
+) {
   const labels = validateSeatLabels(this, seatLabels);
   const owner = toObjectId(userId);
   const bookedBy = toObjectId(bookingId);
@@ -660,16 +668,22 @@ showSchema.methods.confirmBooking = async function (seatLabels, userId, bookingI
       mapSeatsStage({
         $cond: [labelInExpr(labels), unlockedSeatExpr({ status: 'booked', bookedBy }), '$$s'],
       }),
-      { $set: { totalBookings: { $add: [{ $ifNull: ['$totalBookings', 0] }, 1] } } },
+      {
+        $set: {
+          totalBookings: { $add: [{ $ifNull: ['$totalBookings', 0] }, 1] },
+          revenue: { $add: [{ $ifNull: ['$revenue', 0] }, revenue] },
+        },
+      },
       ...recountStages,
-    ]
+    ],
+    { session }
   );
 
   if (result.modifiedCount === 1) {
     return { success: true, confirmed: labels, unavailable: [] };
   }
 
-  const current = await this.fetchCurrentSeats();
+  const current = await this.fetchCurrentSeats(session);
   const unavailable = current
     ? labels.filter((label) => {
       const seat = current.seats.find((s) => s.seatLabel === label);

@@ -124,11 +124,29 @@ const config = {
     bcryptRounds: parseInt(process.env.BCRYPT_ROUNDS, 10) || 12,
   },
 
-  // Payment Gateway (placeholder for future integration)
+  // Payments. A gateway is offered only when it is configured (see services/payments).
   payment: {
-    gateway: process.env.PAYMENT_GATEWAY || 'esewa', // esewa, khalti, etc.
-    merchantId: process.env.PAYMENT_MERCHANT_ID,
-    secretKey: process.env.PAYMENT_SECRET_KEY,
+    // 'mock' enables the MockGateway (method 'mock'); default outside production
+    mode: process.env.PAYMENT_MODE || (process.env.NODE_ENV === 'production' ? 'live' : 'mock'),
+    // Public base URL of this API, used for gateway callback URLs
+    publicApiUrl: (
+      process.env.API_PUBLIC_URL ||
+      `http://localhost:${parseInt(process.env.PORT, 10) || 5000}${process.env.API_PREFIX || '/api/v1'}`
+    ).replace(/\/$/, ''),
+    // Request timeout for gateway server-to-server calls
+    timeoutMs: parseInt(process.env.PAYMENT_TIMEOUT_MS, 10) || 10000,
+    esewa: {
+      // All four are required to enable eSewa; there are deliberately no defaults.
+      productCode: process.env.ESEWA_PRODUCT_CODE,
+      secretKey: process.env.ESEWA_SECRET_KEY,
+      formUrl: process.env.ESEWA_FORM_URL,
+      statusUrl: process.env.ESEWA_STATUS_URL,
+    },
+    khalti: {
+      // Sandbox by default (docs.khalti.com); production: https://khalti.com/api/v2
+      baseUrl: (process.env.KHALTI_BASE_URL || 'https://dev.khalti.com/api/v2').replace(/\/$/, ''),
+      secretKey: process.env.KHALTI_SECRET_KEY,
+    },
   },
 };
 

@@ -21,7 +21,7 @@ This plan takes the repo from its current state (scaffold, 7 models, auth module
 | 4 | Cinemas and halls module | 1, 2 | ☑ |
 | 5 | Shows and seat map | 3, 4 | ☑ |
 | 6 | Seat locking and booking creation | 5 | ☑ |
-| 7 | Payments (eSewa, Khalti) and confirmation | 6 | ☐ |
+| 7 | Payments (eSewa, Khalti) and confirmation | 6 | ☑ (eSewa needs sandbox verification) |
 | 8 | Background jobs | 6, 7 | ☐ |
 | 9 | Cancellation, refunds, check-in, tickets | 7 | ☐ |
 | 10 | Admin and cinema-manager reporting | 3–9 | ☐ |
@@ -320,6 +320,8 @@ Tests: the end-to-end lock → book → get flow, pricing totals, lock extension
 8. Never log secrets or full gateway payloads with credentials.
 
 **Done when:** tests with `MockGateway` cover success, duplicate callback, amount mismatch, late payment and failure. Unit tests cover eSewa signature generation and verification against a known vector, and the Khalti request mapping.
+
+**Done (notes for later milestones):** Khalti follows the official KPG-2 docs (read 2026-12-01). **eSewa is unverified:** developer.esewa.com.np is client-rendered and could not be read, so the signing scheme follows consistent third-party guides, the unit-test vector is computed (not taken from eSewa's docs), and eSewa stays disabled until all four `ESEWA_*` settings are configured; verify the form/status URLs, field names and the signature example against the official page and the sandbox before enabling it. Gateway refunds are not wired (Khalti's refund page doesn't state the HTTP method): `refund()` throws for live gateways, and Milestone 9 should process `requiresRefund` payments manually or after confirming the APIs. Two concurrent `initiate` calls can create two open payments; only one can confirm the booking, and the other becomes `late` with `requiresRefund`. `Show.confirmBooking` takes `{ session, revenue }`; settlement is `PaymentService.settle(payment)` (Milestone 8 can call it for stale `pending` payments).
 
 #### Prompt
 

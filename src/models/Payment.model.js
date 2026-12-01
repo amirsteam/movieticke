@@ -77,6 +77,7 @@ const paymentSchema = new mongoose.Schema(
         'bank_transfer',   // Direct bank transfer
         'cash',            // Counter payment
         'wallet',          // Internal wallet (future)
+        'mock',            // MockGateway (tests and local development only)
       ],
     },
 
@@ -113,6 +114,8 @@ const paymentSchema = new mongoose.Schema(
         productName: String,
         successUrl: String,
         failureUrl: String,
+        // total_amount exactly as sent (signed, and needed again for the status API)
+        totalAmount: String,
       },
 
       // Khalti specific
@@ -187,6 +190,13 @@ const paymentSchema = new mongoose.Schema(
       },
     ],
 
+    // Money was taken but the booking could not be confirmed (late payment, amount
+    // mismatch): refund it (Milestone 9)
+    requiresRefund: {
+      type: Boolean,
+      default: false,
+    },
+
     // Retry information (for failed payments)
     retryCount: {
       type: Number,
@@ -206,6 +216,8 @@ const paymentSchema = new mongoose.Schema(
 // =====================================
 
 paymentSchema.index({ paymentGatewayId: 1 });
+paymentSchema.index({ 'gateway.khalti.pidx': 1 }, { sparse: true });
+paymentSchema.index({ requiresRefund: 1 }, { partialFilterExpression: { requiresRefund: true } });
 paymentSchema.index({ user: 1, createdAt: -1 });
 paymentSchema.index({ status: 1, createdAt: -1 });
 paymentSchema.index({ paymentMethod: 1 });

@@ -147,6 +147,8 @@ class BookingService {
       const booking = await BookingRepository.create({
         user: user._id,
         show: show._id,
+        movie: show.movie,
+        cinema: show.cinema,
         seats: quote.seats,
         totalSeats: quote.seats.length,
         pricing: quote.pricing,

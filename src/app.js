@@ -101,6 +101,7 @@ const createApp = () => {
         shows: `${config.apiPrefix}/shows`,
         bookings: `${config.apiPrefix}/bookings`,
         payments: `${config.apiPrefix}/payments`,
+        manager: `${config.apiPrefix}/manager`,
       },
     });
   });

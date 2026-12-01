@@ -44,6 +44,11 @@ const bookingSchema = new mongoose.Schema(
       required: [true, 'Show reference is required'],
       index: true,
     },
+    // Denormalized from the show at creation, for reports and manager scoping
+    movie: { type: mongoose.Schema.Types.ObjectId, ref: 'Movie' },
+    cinema: { type: mongoose.Schema.Types.ObjectId, ref: 'Cinema' },
+    // When payment confirmed the booking; sales reports are bucketed by it
+    confirmedAt: Date,
 
     // Booking Identifier
     bookingNumber: {
@@ -228,6 +233,9 @@ const bookingSchema = new mongoose.Schema(
 
 bookingSchema.index({ user: 1, createdAt: -1 });
 bookingSchema.index({ show: 1, status: 1 });
+// Sales reports: all bookings, or one manager's cinemas, by confirmation time
+bookingSchema.index({ confirmedAt: 1 });
+bookingSchema.index({ cinema: 1, confirmedAt: 1 });
 bookingSchema.index({ status: 1, createdAt: -1 });
 bookingSchema.index({ status: 1, expiresAt: 1 }); // expiry job: pending bookings past their deadline
 // At most one pending booking per user and show (makes POST /bookings idempotent under races)

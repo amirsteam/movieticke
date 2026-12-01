@@ -217,6 +217,7 @@ const paymentSchema = new mongoose.Schema(
 
 paymentSchema.index({ paymentGatewayId: 1 });
 paymentSchema.index({ 'gateway.khalti.pidx': 1 }, { sparse: true });
+paymentSchema.index({ 'refund.status': 1 }, { sparse: true });
 paymentSchema.index({ requiresRefund: 1 }, { partialFilterExpression: { requiresRefund: true } });
 paymentSchema.index({ user: 1, createdAt: -1 });
 paymentSchema.index({ status: 1, createdAt: -1 });

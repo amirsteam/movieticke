@@ -205,7 +205,7 @@ class PaymentService {
 
         await Booking.updateOne(
           { _id: booking._id },
-          { $set: { status: 'confirmed', payment: paid._id }, $unset: { expiresAt: 1 } },
+          { $set: { status: 'confirmed', payment: paid._id, confirmedAt: now }, $unset: { expiresAt: 1 } },
           { session }
         );
         await Movie.updateOne(
@@ -349,7 +349,7 @@ class PaymentService {
     if (updated.booking) {
       await Booking.updateOne(
         { _id: updated.booking, status: 'cancelled' },
-        { $set: { status: 'refunded', 'cancellation.refundStatus': 'processed' } }
+        { $set: { status: 'refunded', 'cancellation.refundStatus': 'processed', 'cancellation.refundAmount': refundAmount } }
       );
     }
     return updated;

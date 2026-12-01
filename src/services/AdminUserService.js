@@ -17,11 +17,6 @@ const LAST_ADMIN_MESSAGE = 'At least one active admin is required';
  * left no active admin is rolled back, so at least one admin always remains.
  */
 class AdminUserService {
-  async getDashboard() {
-    const statistics = await UserRepository.getStatistics();
-    return { statistics };
-  }
-
   /**
    * Users of any status, newest first
    * @param {{page: number, limit: number, role?: string, isActive?: boolean}} query

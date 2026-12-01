@@ -209,7 +209,7 @@ Every change below is recorded in the audit log with the acting admin, IP and us
 
 ### GET /admin/dashboard
 
-**200** `data: { statistics: [ { "_id": "customer", "count": 1250, "active": 1180 }, ... ] }`, one entry per role that has users, sorted by role.
+Users by role, sales, top movies, occupancy and pending refunds: see [ADMIN_API.md](./ADMIN_API.md#get-admindashboard).
 
 ### GET /admin/users
 

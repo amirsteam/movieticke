@@ -3,6 +3,8 @@ const { protect, restrictTo } = require('../middlewares/auth');
 const { validateObjectId, validateObjectIds } = require('../middlewares/validator');
 const AdminUserController = require('../controllers/AdminUserController');
 const PaymentController = require('../controllers/PaymentController');
+const ReportController = require('../controllers/ReportController');
+const { validateSalesReport, validateLookup } = require('../validators/report.validator');
 const { validateListRefunds, validateProcessRefund } = require('../validators/payment.validator');
 const {
   validateListUsers,
@@ -26,9 +28,21 @@ router.use(protect, restrictTo('admin'), (req, res, next) => {
 
 /**
  * @route   GET /api/v1/admin/dashboard
- * @desc    User statistics by role
+ * @desc    Users by role, sales today/7d/30d, top movies, occupancy, pending refunds
  */
-router.get('/dashboard', AdminUserController.getDashboard);
+router.get('/dashboard', ReportController.adminDashboard);
+
+/**
+ * @route   GET /api/v1/admin/reports/sales?from&to&groupBy=day|movie|cinema&format=json|csv
+ * @desc    Sales report (Nepal days, inclusive); CSV with ?format=csv or Accept: text/csv
+ */
+router.get('/reports/sales', validateSalesReport, ReportController.adminSales);
+
+/**
+ * @route   GET /api/v1/admin/lookup?q=
+ * @desc    Find bookings and payments by booking number, transaction id, phone or email
+ */
+router.get('/lookup', validateLookup, ReportController.lookup);
 
 /**
  * @route   GET /api/v1/admin/users?page&limit&role&isActive

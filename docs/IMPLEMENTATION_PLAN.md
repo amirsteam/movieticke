@@ -24,7 +24,7 @@ This plan takes the repo from its current state (scaffold, 7 models, auth module
 | 7 | Payments (eSewa, Khalti) and confirmation | 6 | ☑ (eSewa needs sandbox verification) |
 | 8 | Background jobs | 6, 7 | ☑ |
 | 9 | Cancellation, refunds, check-in, tickets | 7 | ☑ |
-| 10 | Admin and cinema-manager reporting | 3–9 | ☐ |
+| 10 | Admin and cinema-manager reporting | 3–9 | ☑ |
 | 11 | Production readiness | all | ☐ |
 
 Milestones 1 and 2 can run in parallel, and so can 3 and 4.
@@ -428,6 +428,8 @@ Tests: each cancellation window and its refund amount, past-cutoff rejection, se
 5. Add indexes that the report queries need, and verify them with `explain()` in a test or a script.
 
 **Done when:** reports match hand-computed totals on seeded data in tests, and a manager cannot see another cinema's numbers.
+
+**Done (notes for later milestones):** bookings now carry `movie`, `cinema` (set at creation) and `confirmedAt` (set at confirmation), so reports are single indexed `$match` + `$group` pipelines without joins; bookings created before this milestone lack them and are left out of reports (run a one-off backfill from `show` if real data exists). Sales are counted at confirmation; refunds are subtracted only once processed (the admin refund now also records the processed amount on the booking). Money is summed in paisa. The admin dashboard response changed from `{ statistics }` to `{ users, sales, topMovies, occupancy, pendingRefunds }`. Run `npm run db:sync-indexes` for the new indexes.
 
 #### Prompt
 

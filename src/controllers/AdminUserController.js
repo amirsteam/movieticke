@@ -16,15 +16,6 @@ const auditContext = (req) => ({
 });
 
 /**
- * @route GET /api/v1/admin/dashboard
- */
-const getDashboard = asyncHandler(async (req, res) => {
-  const { statistics } = await AdminUserService.getDashboard();
-
-  sendSuccess(res, { statistics }, 'Admin dashboard data retrieved successfully');
-});
-
-/**
  * @route GET /api/v1/admin/users
  */
 const listUsers = asyncHandler(async (req, res) => {
@@ -97,7 +88,6 @@ const listAuditLogs = asyncHandler(async (req, res) => {
 });
 
 module.exports = {
-  getDashboard,
   listUsers,
   searchUsers,
   getUser,

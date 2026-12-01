@@ -15,6 +15,7 @@ const router = express.Router();
  * - /shows    docs/SHOWS_API.md    scheduling, listings, seat maps
  * - /bookings docs/BOOKINGS_API.md seat holds, pending bookings, my bookings
  * - /payments docs/PAYMENTS_API.md eSewa / Khalti / mock payments and confirmation
+ * - /manager  docs/ADMIN_API.md   cinema-manager dashboard, sales, door lists (+ /admin reports)
  */
 
 // Health check for API
@@ -34,6 +35,7 @@ const cinemaRoutes = require('./cinema.routes');
 const showRoutes = require('./show.routes');
 const bookingRoutes = require('./booking.routes');
 const paymentRoutes = require('./payment.routes');
+const managerRoutes = require('./manager.routes');
 
 router.use('/auth', authRoutes);
 router.use('/admin', adminRoutes);
@@ -42,5 +44,6 @@ router.use('/cinemas', cinemaRoutes);
 router.use('/shows', showRoutes);
 router.use('/bookings', bookingRoutes);
 router.use('/payments', paymentRoutes);
+router.use('/manager', managerRoutes);
 
 module.exports = router;

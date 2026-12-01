@@ -56,7 +56,7 @@ describe('GET /dashboard', () => {
     const res = await as().get('/dashboard');
 
     expect(res.status).toBe(200);
-    const customers = res.body.data.statistics.find((s) => s._id === 'customer');
+    const customers = res.body.data.users.find((s) => s._id === 'customer');
     expect(customers).toMatchObject({ count: 3, active: 2 });
   });
 });

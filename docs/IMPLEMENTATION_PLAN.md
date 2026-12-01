@@ -15,7 +15,7 @@ This plan takes the repo from its current state (scaffold, 7 models, auth module
 | # | Milestone | Depends on | Status |
 | --- | --- | --- | --- |
 | 0 | Tooling and test harness | — | ☑ |
-| 1 | Data-layer correctness fixes | 0 | ☐ |
+| 1 | Data-layer correctness fixes | 0 | ☑ |
 | 2 | Auth hardening and completion | 0 | ☐ |
 | 3 | Movies module | 1, 2 | ☐ |
 | 4 | Cinemas and halls module | 1, 2 | ☐ |
@@ -96,6 +96,8 @@ Then run npm run lint and npm test until both pass, update the Commands section 
 10. **Cinema `location.coordinates`** defaults to `{ type: 'Point', coordinates: [] }`, which breaks the 2dsphere index. Make the whole `coordinates` object optional with no default, or require valid `[lng, lat]`.
 
 **Done when:** each item has a regression test, including a concurrency test that fires N parallel `lockSeats` calls for overlapping seats and asserts exactly one winner per seat and correct counters. All tests pass.
+
+**Done (notes for later milestones):** seat methods now return objects (`lockSeats` → `{ success, locked, unavailable, lockExpiry }`, `confirmBooking` → `{ success, confirmed, unavailable }`, `releaseSeats`/`releaseExpiredLocks` → `{ released }`, `Show.cleanupExpiredLocks` → `{ showsUpdated }`) and throw `ValidationError` for bad selections. `confirmBooking` works on inactive shows (the customer has paid); `lockSeats` does not. Existing databases must run `npm run db:sync-indexes` once to drop the old TTL index.
 
 #### Prompt
 

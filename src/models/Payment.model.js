@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const { generateReference } = require('../utils/identifiers');
 
 /**
  * Payment Schema
@@ -204,10 +205,8 @@ const paymentSchema = new mongoose.Schema(
 // Indexes
 // =====================================
 
-paymentSchema.index({ transactionId: 1 }, { unique: true });
 paymentSchema.index({ paymentGatewayId: 1 });
 paymentSchema.index({ user: 1, createdAt: -1 });
-paymentSchema.index({ booking: 1 });
 paymentSchema.index({ status: 1, createdAt: -1 });
 paymentSchema.index({ paymentMethod: 1 });
 paymentSchema.index({ isVerified: 1 });
@@ -242,17 +241,11 @@ paymentSchema.virtual('processingTime').get(function () {
 // Middleware (Hooks)
 // =====================================
 
-// Generate transaction ID before saving
-paymentSchema.pre('save', function (next) {
+// Generate the transaction ID before validation, because the field is required
+paymentSchema.pre('validate', function () {
   if (this.isNew && !this.transactionId) {
-    const date = new Date()
-      .toISOString()
-      .slice(0, 10)
-      .replace(/-/g, '');
-    const random = Math.random().toString(36).substring(2, 12).toUpperCase();
-    this.transactionId = `TXN-${date}-${random}`;
+    this.transactionId = generateReference('TXN', 10);
   }
-  next();
 });
 
 // Set timestamps based on status changes

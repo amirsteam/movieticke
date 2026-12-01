@@ -83,7 +83,7 @@ Booking.showDetails = {
 { bookingNumber: 1 } [unique]
 { user: 1, createdAt: -1 }
 { show: 1, status: 1 }
-{ expiresAt: 1 } [TTL]
+{ status: 1, expiresAt: 1 }   // expiry job; no TTL, bookings are never auto-deleted
 
 // Payment
 { transactionId: 1 } [unique]

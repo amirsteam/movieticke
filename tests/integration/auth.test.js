@@ -121,8 +121,8 @@ describe('POST /auth/register', () => {
     expect(fields).toEqual(expect.arrayContaining(['phone', 'password', 'confirmPassword']));
   });
 
-  // Milestone 1, scope item 8: the User model's email regex rejects plus addressing.
-  test.failing('accepts an email with plus addressing', async () => {
+  // Regression: Milestone 1, scope item 8 (the model regex rejected plus addressing).
+  test('accepts an email with plus addressing', async () => {
     const res = await request(app)
       .post(`${api}/auth/register`)
       .send(registerPayload({ email: 'ram+movies@example.com' }));
@@ -130,8 +130,8 @@ describe('POST /auth/register', () => {
     expect(res.status).toBe(201);
   });
 
-  // Milestone 1, scope item 8: the User model's email regex rejects TLDs longer than 3 letters.
-  test.failing('accepts an email with a long TLD', async () => {
+  // Regression: Milestone 1, scope item 8 (the model regex rejected TLDs longer than 3 letters).
+  test('accepts an email with a long TLD', async () => {
     const res = await request(app)
       .post(`${api}/auth/register`)
       .send(registerPayload({ email: 'sita@example.info' }));

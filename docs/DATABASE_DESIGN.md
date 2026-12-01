@@ -210,11 +210,13 @@ This document explains the MongoDB schema design for the cinema booking system, 
 - `hall + startTime`
 - `seats.lockExpiry` (for cleanup)
 
-**Critical Methods:**
-- `lockSeats()` - Atomic seat locking
-- `releaseSeats()` - Release locked seats
-- `confirmBooking()` - Convert locked to booked
-- `releaseExpiredLocks()` - Cleanup job
+**Critical Methods** (each is one atomic update of the show document; see `src/models/Show.model.js`):
+- `lockSeats(labels, userId, minutes = 10)` - all-or-nothing: locks only if every seat is available or its lock has expired, on an active show. Returns `{ success, locked, unavailable, lockExpiry }`; throws `ValidationError` for empty, duplicate or unknown labels. Frees other expired locks on the show in the same write.
+- `releaseSeats(labels, userId)` - releases only that user's locks. Returns `{ released }`.
+- `confirmBooking(labels, userId, bookingId)` - all-or-nothing: every seat must be locked by that user with an unexpired lock; sets `bookedBy` and `totalBookings + 1`. Returns `{ success, confirmed, unavailable }`.
+- `releaseExpiredLocks()` / static `Show.cleanupExpiredLocks()` - free expired locks for one show / all shows, decided by the database at update time.
+
+Every seat update is an aggregation pipeline that rewrites `seats[]` and then recomputes `availableSeats`/`lockedSeats`/`bookedSeats`, `isHousefull` and the occupancy status (`open_for_booking` → `selling_fast` at 80% booked → `sold_out`) from `seats[]`. Counters are never incremented, so they cannot drift. `scheduled`, `completed` and `cancelled` are never changed by seat updates.
 
 **Usage:**
 ```javascript
@@ -241,7 +243,7 @@ This document explains the MongoDB schema design for the cinema booking system, 
 
 **Key Features:**
 - Unique booking numbers (BKG-YYYYMMDD-XXXXXX)
-- TTL index for automatic expiry of pending bookings
+- `expiresAt` payment deadline (10 minutes) for pending bookings. There is no TTL index: the expiry job sets `status: 'expired'`, so bookings are never deleted
 - Seat-level pricing snapshot
 - Cancellation tracking with refund status
 - QR code for ticket verification
@@ -259,7 +261,7 @@ expired   cancelled
 - `bookingNumber` (unique)
 - `user + createdAt`
 - `show + status`
-- `expiresAt` (TTL for auto-cleanup)
+- `status + expiresAt` (expiry job)
 
 **Usage:**
 ```javascript
@@ -408,7 +410,7 @@ initiated → pending → processing → success
 
 **Bookings:**
 - Can grow to millions of records
-- TTL index auto-deletes expired pending bookings
+- Expired pending bookings are kept with `status: 'expired'` (no TTL); archive by date
 - Partition by date for archival
 
 **Payments:**

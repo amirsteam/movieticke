@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const { ValidationError } = require('../utils/errors');
 
 /**
  * Show Schema (Movie Screening/Showtime)
@@ -23,10 +24,167 @@ const mongoose = require('mongoose');
  * - Must be fast for seat selection UI
  *
  * Concurrency Strategy:
- * - Seat locking with timestamps
- * - Atomic operations using MongoDB $set
- * - Expired locks automatically released
+ * - Every seat operation is ONE conditional update of the show document, so it is atomic.
+ * - The filter states the precondition for every requested seat (all-or-nothing).
+ * - The update is an aggregation pipeline: it rewrites seats[] with $map, then recomputes
+ *   availableSeats/lockedSeats/bookedSeats, status and isHousefull from seats[] in the
+ *   same write. Counters are never incremented, so they cannot drift from seats[].
+ * - A lock is valid until lockExpiry. Expired locks count as free for lockSeats, are
+ *   released by any lockSeats on the same show, and by releaseExpiredLocks /
+ *   Show.cleanupExpiredLocks (run by the background job).
  */
+
+// =====================================
+// Seat state helpers
+// =====================================
+
+const DEFAULT_LOCK_MINUTES = 10; // matches Booking.expiresAt
+const SELLING_FAST_PERCENT = 80;
+const LOCK_FIELDS = ['lockedBy', 'lockedAt', 'lockExpiry'];
+// Statuses that follow occupancy. scheduled/completed/cancelled are set explicitly and kept.
+const SELLING_STATUSES = ['open_for_booking', 'selling_fast', 'sold_out'];
+
+const toObjectId = (id) =>
+  id instanceof mongoose.Types.ObjectId ? id : new mongoose.Types.ObjectId(String(id));
+
+// --- JavaScript predicates (on plain seat objects) ---
+
+const isExpiredLock = (seat, now) =>
+  seat.status === 'locked' && (!seat.lockExpiry || seat.lockExpiry <= now);
+
+const isLockable = (seat, now) => seat.status === 'available' || isExpiredLock(seat, now);
+
+const isHeldBy = (seat, owner, now) =>
+  seat.status === 'locked' && owner.equals(seat.lockedBy) && seat.lockExpiry > now;
+
+// --- Query filters (same rules, for the update preconditions) ---
+
+const expiredLockQuery = (now) => ({
+  status: 'locked',
+  $or: [{ lockExpiry: { $lte: now } }, { lockExpiry: null }],
+});
+
+const lockableQuery = (now) => ({
+  $or: [{ status: 'available' }, expiredLockQuery(now)],
+});
+
+// --- Aggregation expressions (same rules, inside the pipeline; `$$s` is the seat) ---
+
+const expiredLockExpr = (now) => ({
+  $and: [{ $eq: ['$$s.status', 'locked'] }, { $lte: ['$$s.lockExpiry', now] }],
+});
+
+const labelInExpr = (labels) => ({ $in: ['$$s.seatLabel', { $literal: labels }] });
+
+/** The seat with lock fields removed and `fields` merged in. */
+const unlockedSeatExpr = (fields) => ({
+  $mergeObjects: [
+    {
+      $arrayToObject: {
+        $filter: {
+          input: { $objectToArray: '$$s' },
+          cond: { $not: [{ $in: ['$$this.k', LOCK_FIELDS] }] },
+        },
+      },
+    },
+    fields,
+  ],
+});
+
+const mapSeatsStage = (seatExpr) => ({
+  $set: { seats: { $map: { input: '$seats', as: 's', in: seatExpr } } },
+});
+
+const countSeatsExpr = (status) => ({
+  $size: { $filter: { input: '$seats', cond: { $eq: ['$$this.status', status] } } },
+});
+
+const isFullExpr = {
+  $and: [{ $gt: ['$totalSeats', 0] }, { $gte: ['$bookedSeats', '$totalSeats'] }],
+};
+
+/** Pipeline stages that make the counters, status and isHousefull agree with seats[]. */
+const recountStages = [
+  {
+    $set: {
+      availableSeats: countSeatsExpr('available'),
+      lockedSeats: countSeatsExpr('locked'),
+      bookedSeats: countSeatsExpr('booked'),
+    },
+  },
+  {
+    $set: {
+      isHousefull: isFullExpr,
+      status: {
+        $cond: [
+          { $in: ['$status', SELLING_STATUSES] },
+          {
+            $switch: {
+              branches: [
+                { case: isFullExpr, then: 'sold_out' },
+                {
+                  case: {
+                    $gte: [
+                      { $multiply: ['$bookedSeats', 100] },
+                      { $multiply: ['$totalSeats', SELLING_FAST_PERCENT] },
+                    ],
+                  },
+                  then: 'selling_fast',
+                },
+              ],
+              default: 'open_for_booking',
+            },
+          },
+          '$status',
+        ],
+      },
+    },
+  },
+];
+
+/** Same rules as recountStages, for a document about to be saved. */
+const recountDocument = (show) => {
+  const count = (status) => show.seats.filter((s) => s.status === status).length;
+  show.totalSeats = show.seats.length;
+  show.availableSeats = count('available');
+  show.lockedSeats = count('locked');
+  show.bookedSeats = count('booked');
+};
+
+const applyOccupancyStatus = (show) => {
+  const isFull = show.totalSeats > 0 && show.bookedSeats >= show.totalSeats;
+  show.isHousefull = isFull;
+  if (!SELLING_STATUSES.includes(show.status)) return;
+  if (isFull) show.status = 'sold_out';
+  else if (show.bookedSeats * 100 >= show.totalSeats * SELLING_FAST_PERCENT) show.status = 'selling_fast';
+  else show.status = 'open_for_booking';
+};
+
+/**
+ * Validate a seat selection: a non-empty array of unique labels, which must exist on
+ * this show when `mustExist` (needs `seats` loaded on the document).
+ * @throws {ValidationError}
+ */
+const validateSeatLabels = (show, seatLabels, { mustExist = false } = {}) => {
+  const invalid = (message) => new ValidationError('Invalid seat selection', [{ field: 'seats', message }]);
+
+  if (!Array.isArray(seatLabels) || seatLabels.length === 0) {
+    throw invalid('Select at least one seat');
+  }
+  if (seatLabels.some((label) => typeof label !== 'string' || label.length === 0)) {
+    throw invalid('Seat labels must be non-empty strings');
+  }
+  const duplicates = seatLabels.filter((label, i) => seatLabels.indexOf(label) !== i);
+  if (duplicates.length > 0) {
+    throw invalid(`Duplicate seats: ${[...new Set(duplicates)].join(', ')}`);
+  }
+  if (mustExist) {
+    const known = new Set(show.seats.map((s) => s.seatLabel));
+    const unknown = seatLabels.filter((label) => !known.has(label));
+    if (unknown.length > 0) throw invalid(`Unknown seats: ${unknown.join(', ')}`);
+  }
+  return [...seatLabels];
+};
 
 const showSeatSchema = new mongoose.Schema(
   {
@@ -240,32 +398,19 @@ showSchema.virtual('timeUntilStart').get(function () {
 // Middleware (Hooks)
 // =====================================
 
-// Calculate end time based on movie duration
-showSchema.pre('save', async function (next) {
-  if (this.isModified('startTime') && this.isNew) {
-    // This would ideally fetch movie duration
-    // For now, assume it's set manually or by service layer
+// Keep counters, status and isHousefull consistent with seats[] on save().
+// (The atomic seat methods below do the same inside their update pipelines,
+// because save hooks do not run on updateOne.) endTime is set by the service layer.
+showSchema.pre('validate', function () {
+  if (this.seats.length > 0 && (this.isNew || this.isModified('seats'))) {
+    recountDocument(this);
   }
-
-  // Update status based on occupancy
-  if (this.isModified('bookedSeats') || this.isModified('availableSeats')) {
-    const occupancy = (this.bookedSeats / this.totalSeats) * 100;
-
-    if (occupancy === 100) {
-      this.status = 'sold_out';
-      this.isHousefull = true;
-    } else if (occupancy >= 80) {
-      this.status = 'selling_fast';
-    } else if (this.availableSeats > 0 && this.status === 'sold_out') {
-      this.status = 'open_for_booking';
-      this.isHousefull = false;
-    }
+  if (['seats', 'bookedSeats', 'totalSeats', 'status'].some((p) => this.isModified(p)) || this.isNew) {
+    applyOccupancyStatus(this);
   }
-
-  next();
 });
 
-// Auto-release expired seat locks before queries
+// Soft delete: hide inactive shows unless the query sets { includeInactive: true }
 showSchema.pre(/^find/, function (next) {
   if (!this.getOptions().includeInactive) {
     this.find({ isActive: { $ne: false } });
@@ -278,189 +423,207 @@ showSchema.pre(/^find/, function (next) {
 // =====================================
 
 /**
- * Lock seats for a user (atomic operation)
- * @param {Array<string>} seatLabels - Seat labels to lock
- * @param {string} userId - User ID
- * @param {number} lockDuration - Lock duration in minutes (default: 10)
- * @returns {Promise<boolean>} Success status
+ * Seats of this show as currently stored (not the possibly stale in-memory copy).
+ * @returns {Promise<Array|null>} null when the show no longer exists
+ */
+showSchema.methods.fetchCurrentSeats = async function () {
+  const doc = await this.constructor
+    .findById(this._id)
+    .setOptions({ includeInactive: true })
+    .select('seats isActive')
+    .lean();
+  return doc ? { seats: doc.seats, isActive: doc.isActive !== false } : null;
+};
+
+/**
+ * Lock seats for a user. All-or-nothing and atomic: succeeds only if EVERY seat is
+ * available (or its lock has expired) on an active show at the moment of the update.
+ * Expired locks on other seats of the show are released in the same write.
+ *
+ * Does not refresh this document; reload it if you need the new seat state.
+ *
+ * @param {string[]} seatLabels - unique labels that exist on this show
+ * @param {string|ObjectId} userId
+ * @param {number} [lockDuration=10] - minutes
+ * @returns {Promise<{success: boolean, locked: string[], unavailable: string[], lockExpiry: Date|null}>}
+ *   On failure `unavailable` lists the requested seats that were taken (read right after the
+ *   attempt, so it is best-effort) and nothing was changed.
+ * @throws {ValidationError} for an empty selection, duplicates or unknown labels
  */
 showSchema.methods.lockSeats = async function (
   seatLabels,
   userId,
-  lockDuration = 10
+  lockDuration = DEFAULT_LOCK_MINUTES
 ) {
+  const labels = validateSeatLabels(this, seatLabels, { mustExist: true });
+  const lockedBy = toObjectId(userId);
   const now = new Date();
   const lockExpiry = new Date(now.getTime() + lockDuration * 60 * 1000);
 
-  // First, release any expired locks
-  await this.releaseExpiredLocks();
-
-  // Atomic operation to lock seats
   const result = await this.constructor.updateOne(
     {
       _id: this._id,
+      isActive: { $ne: false },
       seats: {
-        $elemMatch: {
-          seatLabel: { $in: seatLabels },
-          status: 'available',
+        $all: labels.map((seatLabel) => ({ $elemMatch: { seatLabel, ...lockableQuery(now) } })),
+      },
+    },
+    [
+      mapSeatsStage({
+        $switch: {
+          branches: [
+            {
+              case: labelInExpr(labels),
+              then: { $mergeObjects: ['$$s', { status: 'locked', lockedBy, lockedAt: now, lockExpiry }] },
+            },
+            { case: expiredLockExpr(now), then: unlockedSeatExpr({ status: 'available' }) },
+          ],
+          default: '$$s',
         },
-      },
-    },
-    {
-      $set: {
-        'seats.$[seat].status': 'locked',
-        'seats.$[seat].lockedBy': userId,
-        'seats.$[seat].lockedAt': now,
-        'seats.$[seat].lockExpiry': lockExpiry,
-      },
-      $inc: {
-        lockedSeats: seatLabels.length,
-        availableSeats: -seatLabels.length,
-      },
-    },
-    {
-      arrayFilters: [{ 'seat.seatLabel': { $in: seatLabels } }],
-    }
+      }),
+      ...recountStages,
+    ]
   );
 
-  return result.modifiedCount > 0;
+  if (result.modifiedCount === 1) {
+    return { success: true, locked: labels, unavailable: [], lockExpiry };
+  }
+
+  const current = await this.fetchCurrentSeats();
+  const unavailable =
+    current && current.isActive
+      ? labels.filter((label) => {
+        const seat = current.seats.find((s) => s.seatLabel === label);
+        return !seat || !isLockable(seat, now);
+      })
+      : labels;
+  return { success: false, locked: [], unavailable, lockExpiry: null };
 };
 
 /**
- * Release locked seats
- * @param {Array<string>} seatLabels - Seat labels to release
- * @param {string} userId - User ID (only this user's locks)
- * @returns {Promise<boolean>}
+ * Release seats locked by this user (expired or not). Seats locked by anyone else,
+ * available or booked seats are left alone. Atomic.
+ *
+ * @param {string[]} seatLabels
+ * @param {string|ObjectId} userId
+ * @returns {Promise<{released: string[]}>} the labels that were actually released
+ * @throws {ValidationError} for an empty selection or duplicates
  */
 showSchema.methods.releaseSeats = async function (seatLabels, userId) {
-  const result = await this.constructor.updateOne(
-    {
-      _id: this._id,
-      seats: {
-        $elemMatch: {
-          seatLabel: { $in: seatLabels },
-          status: 'locked',
-          lockedBy: userId,
-        },
-      },
-    },
-    {
-      $set: {
-        'seats.$[seat].status': 'available',
-      },
-      $unset: {
-        'seats.$[seat].lockedBy': '',
-        'seats.$[seat].lockedAt': '',
-        'seats.$[seat].lockExpiry': '',
-      },
-      $inc: {
-        lockedSeats: -seatLabels.length,
-        availableSeats: seatLabels.length,
-      },
-    },
-    {
-      arrayFilters: [
-        {
-          'seat.seatLabel': { $in: seatLabels },
-          'seat.lockedBy': userId,
-        },
-      ],
-    }
-  );
+  const labels = validateSeatLabels(this, seatLabels);
+  const owner = toObjectId(userId);
 
-  return result.modifiedCount > 0;
+  const before = await this.constructor
+    .findOneAndUpdate(
+      {
+        _id: this._id,
+        seats: { $elemMatch: { seatLabel: { $in: labels }, status: 'locked', lockedBy: owner } },
+      },
+      [
+        mapSeatsStage({
+          $cond: [
+            {
+              $and: [
+                labelInExpr(labels),
+                { $eq: ['$$s.status', 'locked'] },
+                { $eq: ['$$s.lockedBy', owner] },
+              ],
+            },
+            unlockedSeatExpr({ status: 'available' }),
+            '$$s',
+          ],
+        }),
+        ...recountStages,
+      ],
+      { new: false, projection: { seats: 1 } }
+    )
+    .setOptions({ includeInactive: true })
+    .lean();
+
+  if (!before) return { released: [] };
+  return {
+    released: labels.filter((label) => {
+      const seat = before.seats.find((s) => s.seatLabel === label);
+      return seat && seat.status === 'locked' && owner.equals(seat.lockedBy);
+    }),
+  };
 };
 
 /**
- * Release all expired locks (cleanup)
- * @returns {Promise<void>}
+ * Release every expired lock on this show. Atomic and decided by the database at
+ * update time, so a seat that was re-locked after this document was loaded is kept.
+ *
+ * @returns {Promise<{released: string[]}>}
  */
 showSchema.methods.releaseExpiredLocks = async function () {
   const now = new Date();
 
-  const expiredSeats = this.seats.filter(
-    (seat) =>
-      seat.status === 'locked' &&
-      seat.lockExpiry &&
-      seat.lockExpiry < now
-  );
+  const before = await this.constructor
+    .findOneAndUpdate(
+      { _id: this._id, seats: { $elemMatch: expiredLockQuery(now) } },
+      [
+        mapSeatsStage({
+          $cond: [expiredLockExpr(now), unlockedSeatExpr({ status: 'available' }), '$$s'],
+        }),
+        ...recountStages,
+      ],
+      { new: false, projection: { seats: 1 } }
+    )
+    .setOptions({ includeInactive: true })
+    .lean();
 
-  if (expiredSeats.length === 0) return;
-
-  const seatLabels = expiredSeats.map((s) => s.seatLabel);
-
-  await this.constructor.updateOne(
-    { _id: this._id },
-    {
-      $set: {
-        'seats.$[seat].status': 'available',
-      },
-      $unset: {
-        'seats.$[seat].lockedBy': '',
-        'seats.$[seat].lockedAt': '',
-        'seats.$[seat].lockExpiry': '',
-      },
-      $inc: {
-        lockedSeats: -seatLabels.length,
-        availableSeats: seatLabels.length,
-      },
-    },
-    {
-      arrayFilters: [{ 'seat.seatLabel': { $in: seatLabels } }],
-    }
-  );
+  if (!before) return { released: [] };
+  return { released: before.seats.filter((s) => isExpiredLock(s, now)).map((s) => s.seatLabel) };
 };
 
 /**
- * Confirm booking (convert locked to booked)
- * @param {Array<string>} seatLabels - Seat labels
- * @param {string} userId - User ID
- * @param {string} bookingId - Booking ID
- * @returns {Promise<boolean>}
+ * Convert this user's locks into booked seats (after payment). All-or-nothing and atomic:
+ * every seat must be locked by this user with an unexpired lock. Works on inactive shows
+ * too, because the customer has already paid.
+ *
+ * @param {string[]} seatLabels
+ * @param {string|ObjectId} userId
+ * @param {string|ObjectId} bookingId - stored as bookedBy on each seat
+ * @returns {Promise<{success: boolean, confirmed: string[], unavailable: string[]}>}
+ *   On failure `unavailable` lists the seats this user no longer holds; nothing was changed.
+ * @throws {ValidationError} for an empty selection or duplicates
  */
-showSchema.methods.confirmBooking = async function (
-  seatLabels,
-  userId,
-  bookingId
-) {
+showSchema.methods.confirmBooking = async function (seatLabels, userId, bookingId) {
+  const labels = validateSeatLabels(this, seatLabels);
+  const owner = toObjectId(userId);
+  const bookedBy = toObjectId(bookingId);
+  const now = new Date();
+
   const result = await this.constructor.updateOne(
     {
       _id: this._id,
       seats: {
-        $elemMatch: {
-          seatLabel: { $in: seatLabels },
-          status: 'locked',
-          lockedBy: userId,
-        },
+        $all: labels.map((seatLabel) => ({
+          $elemMatch: { seatLabel, status: 'locked', lockedBy: owner, lockExpiry: { $gt: now } },
+        })),
       },
     },
-    {
-      $set: {
-        'seats.$[seat].status': 'booked',
-        'seats.$[seat].bookedBy': bookingId,
-      },
-      $unset: {
-        'seats.$[seat].lockedBy': '',
-        'seats.$[seat].lockedAt': '',
-        'seats.$[seat].lockExpiry': '',
-      },
-      $inc: {
-        lockedSeats: -seatLabels.length,
-        bookedSeats: seatLabels.length,
-        totalBookings: 1,
-      },
-    },
-    {
-      arrayFilters: [
-        {
-          'seat.seatLabel': { $in: seatLabels },
-          'seat.lockedBy': userId,
-        },
-      ],
-    }
+    [
+      mapSeatsStage({
+        $cond: [labelInExpr(labels), unlockedSeatExpr({ status: 'booked', bookedBy }), '$$s'],
+      }),
+      { $set: { totalBookings: { $add: [{ $ifNull: ['$totalBookings', 0] }, 1] } } },
+      ...recountStages,
+    ]
   );
 
-  return result.modifiedCount > 0;
+  if (result.modifiedCount === 1) {
+    return { success: true, confirmed: labels, unavailable: [] };
+  }
+
+  const current = await this.fetchCurrentSeats();
+  const unavailable = current
+    ? labels.filter((label) => {
+      const seat = current.seats.find((s) => s.seatLabel === label);
+      return !seat || !isHeldBy(seat, owner, now);
+    })
+    : labels;
+  return { success: false, confirmed: [], unavailable };
 };
 
 /**
@@ -522,36 +685,24 @@ showSchema.statics.findByCinema = function (cinemaId, date = new Date()) {
 };
 
 /**
- * Cleanup expired locks across all shows
- * @returns {Promise<void>}
+ * Release expired locks on every show (run by the background job). One atomic
+ * pipeline update per show, recomputing the counters from seats[], so a seat
+ * re-locked in the meantime is never freed and the counters stay exact.
+ * Applies to inactive shows as well.
+ *
+ * @returns {Promise<{showsUpdated: number}>}
  */
 showSchema.statics.cleanupExpiredLocks = async function () {
   const now = new Date();
 
-  await this.updateMany(
-    {
-      'seats.status': 'locked',
-      'seats.lockExpiry': { $lt: now },
-    },
-    {
-      $set: {
-        'seats.$[seat].status': 'available',
-      },
-      $unset: {
-        'seats.$[seat].lockedBy': '',
-        'seats.$[seat].lockedAt': '',
-        'seats.$[seat].lockExpiry': '',
-      },
-    },
-    {
-      arrayFilters: [
-        {
-          'seat.status': 'locked',
-          'seat.lockExpiry': { $lt: now },
-        },
-      ],
-    }
-  );
+  const result = await this.updateMany({ seats: { $elemMatch: expiredLockQuery(now) } }, [
+    mapSeatsStage({
+      $cond: [expiredLockExpr(now), unlockedSeatExpr({ status: 'available' }), '$$s'],
+    }),
+    ...recountStages,
+  ]);
+
+  return { showsUpdated: result.modifiedCount };
 };
 
 const Show = mongoose.model('Show', showSchema);

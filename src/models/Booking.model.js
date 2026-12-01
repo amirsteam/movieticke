@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const { generateReference } = require('../utils/identifiers');
 
 /**
  * Booking Schema
@@ -194,11 +195,9 @@ const bookingSchema = new mongoose.Schema(
     },
     checkedInAt: Date,
 
-    // Expiry (for pending bookings)
-    expiresAt: {
-      type: Date,
-      index: true,
-    },
+    // Payment deadline for pending bookings. Never a TTL: when it passes, the expiry job
+    // (Milestone 8) sets status 'expired' and releases the seats; the booking is kept.
+    expiresAt: Date,
 
     // Notes (admin or customer service)
     notes: [
@@ -226,11 +225,10 @@ const bookingSchema = new mongoose.Schema(
 // Indexes
 // =====================================
 
-bookingSchema.index({ bookingNumber: 1 }, { unique: true });
 bookingSchema.index({ user: 1, createdAt: -1 });
 bookingSchema.index({ show: 1, status: 1 });
 bookingSchema.index({ status: 1, createdAt: -1 });
-bookingSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 }); // TTL index
+bookingSchema.index({ status: 1, expiresAt: 1 }); // expiry job: pending bookings past their deadline
 bookingSchema.index({ 'showDetails.showDate': 1 });
 bookingSchema.index({ createdAt: -1 });
 
@@ -245,40 +243,34 @@ bookingSchema.virtual('isActive').get(function () {
 
 // Check if booking can be cancelled
 bookingSchema.virtual('isCancellable').get(function () {
-  if (this.status !== 'confirmed') return false;
+  const showTime = this.showDetails?.showTime;
+  if (this.status !== 'confirmed' || !showTime) return false;
 
   // Can cancel up to 2 hours before show
-  const twoHoursBefore = new Date(
-    this.showDetails.showTime.getTime() - 2 * 60 * 60 * 1000
-  );
+  const twoHoursBefore = new Date(showTime.getTime() - 2 * 60 * 60 * 1000);
   return new Date() < twoHoursBefore;
 });
 
 // Check if booking is past
 bookingSchema.virtual('isPast').get(function () {
-  return this.showDetails.showTime < new Date();
+  const showTime = this.showDetails?.showTime;
+  return Boolean(showTime) && showTime < new Date();
 });
 
 // Seat labels as array
 bookingSchema.virtual('seatLabels').get(function () {
-  return this.seats.map((s) => s.seatLabel).join(', ');
+  return (this.seats || []).map((s) => s.seatLabel).join(', ');
 });
 
 // =====================================
 // Middleware (Hooks)
 // =====================================
 
-// Generate booking number before saving
-bookingSchema.pre('save', function (next) {
+// Generate the booking number before validation, because the field is required
+bookingSchema.pre('validate', function () {
   if (this.isNew && !this.bookingNumber) {
-    const date = new Date()
-      .toISOString()
-      .slice(0, 10)
-      .replace(/-/g, '');
-    const random = Math.random().toString(36).substring(2, 8).toUpperCase();
-    this.bookingNumber = `BKG-${date}-${random}`;
+    this.bookingNumber = generateReference('BKG', 6);
   }
-  next();
 });
 
 // Set expiry for pending bookings

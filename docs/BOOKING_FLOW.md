@@ -117,6 +117,8 @@ This document illustrates the end-to-end booking flow with all MongoDB operation
 
 ### Phase 4: Seat Locking (Concurrency Control) 🔒
 
+> **Current behaviour:** the diagram shows the idea. The implemented `Show.lockSeats` is all-or-nothing (the filter requires *every* seat to be available or expired) and recomputes the counters from `seats[]` in an aggregation-pipeline update instead of using `$inc`. See the Show section of `docs/DATABASE_DESIGN.md`.
+
 ```javascript
 ┌─────────────────────────────────────────────────────────────┐
 │              USER CLICKS "PROCEED TO PAYMENT"               │
@@ -444,6 +446,8 @@ This document illustrates the end-to-end booking flow with all MongoDB operation
 
 ### Scenario 1: User Abandons Payment
 
+> **Current behaviour:** the job calls the static `Show.cleanupExpiredLocks()`, which frees only locks whose `lockExpiry` has passed at update time and recomputes the counters from `seats[]` (no `$inc`). Expired bookings keep their document with `status: 'expired'`; there is no TTL index.
+
 ```javascript
 ┌─────────────────────────────────────────────────────────────┐
 │  Timer Expires (10 minutes)                                │
@@ -451,7 +455,7 @@ This document illustrates the end-to-end booking flow with all MongoDB operation
                             │
                             ▼
         Background Job (runs every 1 minute)
-        Show.releaseExpiredLocks()
+        Show.cleanupExpiredLocks()
                             │
                             ▼
         ┌───────────────────────────────────┐

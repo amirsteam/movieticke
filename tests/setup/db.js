@@ -13,11 +13,9 @@ beforeAll(async () => {
   await mongoose.connect(process.env.MONGODB_URI, { dbName });
 
   // Models are compiled when the test file requires src/. Wait for their indexes
-  // (unique email/phone, etc.) so duplicate-key behaviour is deterministic.
-  // allSettled, not all: the duplicate index definitions listed in Milestone 1
-  // (scope item 7) make some createIndex calls fail after the unique index is built.
-  // Milestone 1 adds a dedicated syncIndexes test; switch this to Promise.all then.
-  await Promise.allSettled(Object.values(mongoose.models).map((model) => model.init()));
+  // (unique email/phone, etc.) so duplicate-key behaviour is deterministic. A failing
+  // index build fails the test file (see tests/integration/models/indexes.test.js).
+  await Promise.all(Object.values(mongoose.models).map((model) => model.init()));
 });
 
 afterEach(async () => {

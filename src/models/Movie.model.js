@@ -192,7 +192,6 @@ const movieSchema = new mongoose.Schema(
 // =====================================
 
 movieSchema.index({ title: 1 });
-movieSchema.index({ slug: 1 });
 movieSchema.index({ status: 1, isActive: 1 });
 movieSchema.index({ releaseDate: -1 });
 movieSchema.index({ genre: 1 });

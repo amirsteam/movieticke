@@ -178,7 +178,7 @@
 - Unique booking numbers (BKG-YYYYMMDD-XXXXXX)
 - **Denormalized show data** (historical record)
 - Seat-level pricing snapshot
-- TTL index for automatic expiry (10 minutes)
+- `expiresAt` payment deadline (10 minutes); expiry is a status change, no TTL
 - Cancellation tracking with refund status
 - QR code for verification
 - Check-in tracking
@@ -211,7 +211,7 @@ showDetails: {
 
 **Indexes:**
 - bookingNumber (unique), user+createdAt, show+status
-- expiresAt (TTL for auto-cleanup)
+- status+expiresAt (expiry job)
 
 ---
 
@@ -417,7 +417,6 @@ available → locked (10 min) → booked
 - ✅ Text indexes for search
 - ✅ Geospatial index (2dsphere)
 - ✅ Embedded data for atomic updates
-- ✅ TTL index for automatic cleanup
 - ✅ Connection pooling (min: 2, max: 10)
 - ✅ Lean queries for read-only operations
 

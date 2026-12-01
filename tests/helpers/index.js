@@ -49,6 +49,38 @@ const authHeader = (user) => ({
   Authorization: `Bearer ${generateAccessToken(user._id.toString())}`,
 });
 
+/**
+ * Insert a Show with `seatCount` available seats labelled A1..An (or the given `seatLabels`).
+ * Movie, cinema and hall are random ObjectIds: Show does not check that its refs exist.
+ *
+ * @param {Object} [options]
+ * @param {number} [options.seatCount=10]
+ * @param {string[]} [options.seatLabels]
+ * @param {Object} [options.overrides] - any other Show fields
+ */
+const createShow = async ({ seatCount = 10, seatLabels, ...overrides } = {}) => {
+  const Show = require('../../src/models/Show.model');
+  const { Types } = require('mongoose');
+  const labels = seatLabels || Array.from({ length: seatCount }, (_, i) => `A${i + 1}`);
+  const startTime = new Date(Date.now() + 24 * 60 * 60 * 1000);
+
+  return Show.create({
+    movie: new Types.ObjectId(),
+    cinema: new Types.ObjectId(),
+    hall: new Types.ObjectId(),
+    startTime,
+    endTime: new Date(startTime.getTime() + 2 * 60 * 60 * 1000),
+    date: startTime,
+    seats: labels.map((seatLabel) => ({ seatLabel })),
+    totalSeats: labels.length,
+    availableSeats: labels.length,
+    status: 'open_for_booking',
+    showType: '2d',
+    language: 'Nepali',
+    ...overrides,
+  });
+};
+
 /** A valid body for POST /auth/register. */
 const registerPayload = (overrides = {}) => ({
   firstName: 'Ram',
@@ -85,6 +117,7 @@ const resetAuthRateLimit = async () => {
 module.exports = {
   DEFAULT_PASSWORD,
   createUser,
+  createShow,
   authHeader,
   registerPayload,
   expectError,

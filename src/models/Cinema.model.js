@@ -1,5 +1,27 @@
 const mongoose = require('mongoose');
 
+/** [longitude, latitude] within valid ranges. */
+const isLngLat = (value) =>
+  Array.isArray(value) &&
+  value.length === 2 &&
+  value.every((n) => typeof n === 'number' && Number.isFinite(n)) &&
+  Math.abs(value[0]) <= 180 &&
+  Math.abs(value[1]) <= 90;
+
+const pointSchema = new mongoose.Schema(
+  {
+    type: { type: String, enum: ['Point'], default: 'Point', required: true },
+    coordinates: {
+      type: [Number],
+      validate: {
+        validator: isLngLat,
+        message: 'coordinates must be [longitude, latitude] with longitude in -180..180 and latitude in -90..90',
+      },
+    },
+  },
+  { _id: false }
+);
+
 /**
  * Cinema Schema (Theater/Multiplex)
  *
@@ -81,16 +103,10 @@ const cinemaSchema = new mongoose.Schema(
         ],
       },
       landmark: String,
+      // Optional GeoJSON point. Absent unless set: an empty Point breaks the 2dsphere index.
       coordinates: {
-        type: {
-          type: String,
-          enum: ['Point'],
-          default: 'Point',
-        },
-        coordinates: {
-          type: [Number], // [longitude, latitude]
-          index: '2dsphere',
-        },
+        type: pointSchema,
+        default: undefined,
       },
     },
 
@@ -181,7 +197,6 @@ const cinemaSchema = new mongoose.Schema(
 // Indexes
 // =====================================
 
-cinemaSchema.index({ slug: 1 });
 cinemaSchema.index({ 'location.city': 1, isActive: 1 });
 cinemaSchema.index({ 'location.coordinates': '2dsphere' });
 cinemaSchema.index({ isFeatured: 1, isActive: 1 });

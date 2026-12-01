@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const config = require('../config');
 const { generateReference } = require('../utils/identifiers');
 
 /**
@@ -251,9 +252,9 @@ bookingSchema.virtual('isCancellable').get(function () {
   const showTime = this.showDetails?.showTime;
   if (this.status !== 'confirmed' || !showTime) return false;
 
-  // Can cancel up to 2 hours before show
-  const twoHoursBefore = new Date(showTime.getTime() - 2 * 60 * 60 * 1000);
-  return new Date() < twoHoursBefore;
+  // Customers can cancel until CANCELLATION_CUTOFF_HOURS before the show
+  const cutoff = new Date(showTime.getTime() - config.booking.cancellationCutoffHours * 60 * 60 * 1000);
+  return new Date() < cutoff;
 });
 
 // Check if booking is past
@@ -299,78 +300,9 @@ bookingSchema.pre('save', function (next) {
 // Instance Methods
 // =====================================
 
-/**
- * Confirm booking (after successful payment)
- * @param {string} paymentId - Payment ID
- * @returns {Promise<Booking>}
- */
-bookingSchema.methods.confirm = async function (paymentId) {
-  this.status = 'confirmed';
-  this.payment = paymentId;
-  this.expiresAt = undefined;
-  return this.save();
-};
-
-/**
- * Cancel booking
- * @param {string} userId - User cancelling
- * @param {string} reason - Cancellation reason
- * @returns {Promise<Booking>}
- */
-bookingSchema.methods.cancel = async function (userId, reason) {
-  if (!this.isCancellable) {
-    throw new Error('Booking cannot be cancelled');
-  }
-
-  this.status = 'cancelled';
-  this.cancellation = {
-    cancelledAt: new Date(),
-    cancelledBy: userId,
-    reason,
-    refundAmount: this.pricing.total,
-    refundStatus: 'pending',
-  };
-
-  return this.save();
-};
-
-/**
- * Mark as expired
- * @returns {Promise<Booking>}
- */
-bookingSchema.methods.expire = async function () {
-  this.status = 'expired';
-  return this.save();
-};
-
-/**
- * Check-in booking (at cinema)
- * @returns {Promise<Booking>}
- */
-bookingSchema.methods.checkIn = async function () {
-  if (this.status !== 'confirmed') {
-    throw new Error('Only confirmed bookings can be checked in');
-  }
-
-  if (this.isPast) {
-    throw new Error('Cannot check in for past shows');
-  }
-
-  this.checkedIn = true;
-  this.checkedInAt = new Date();
-  return this.save();
-};
-
-/**
- * Mark booking as completed (after show ends)
- * @returns {Promise<Booking>}
- */
-bookingSchema.methods.complete = async function () {
-  if (this.status === 'confirmed') {
-    this.status = 'completed';
-    return this.save();
-  }
-};
+// Status changes (confirm, cancel, expire, check-in, complete) live in the services and
+// jobs (PaymentService, BookingService, TicketService, src/jobs), because each one must also
+// change seats, payments or refunds atomically. Don't set `status` directly.
 
 /**
  * Add note to booking

@@ -1,7 +1,9 @@
 const express = require('express');
 const { protect, restrictTo } = require('../middlewares/auth');
-const { validateObjectId } = require('../middlewares/validator');
+const { validateObjectId, validateObjectIds } = require('../middlewares/validator');
 const AdminUserController = require('../controllers/AdminUserController');
+const PaymentController = require('../controllers/PaymentController');
+const { validateListRefunds, validateProcessRefund } = require('../validators/payment.validator');
 const {
   validateListUsers,
   validateSearchUsers,
@@ -75,5 +77,22 @@ router.patch('/users/:id/activate', validateObjectId(), AdminUserController.acti
  * @desc    Audit log of admin actions, newest first (paginated)
  */
 router.get('/audit-logs', validateAuditLogs, AdminUserController.listAuditLogs);
+
+/**
+ * @route   GET /api/v1/admin/refunds?status=pending|completed|all&page&limit
+ * @desc    Refunds to process (requested, or flagged requiresRefund) and processed ones
+ */
+router.get('/refunds', validateListRefunds, PaymentController.listRefunds);
+
+/**
+ * @route   PATCH /api/v1/admin/refunds/:paymentId
+ * @desc    Mark a refund as processed outside the API, with its reference
+ */
+router.patch(
+  '/refunds/:paymentId',
+  validateObjectIds('paymentId'),
+  validateProcessRefund,
+  PaymentController.processRefund
+);
 
 module.exports = router;

@@ -63,7 +63,7 @@ src/
    ```
    Edit `.env` and configure your settings:
    - `MONGODB_URI`: Your MongoDB connection string. MongoDB must run as a **replica set** (Atlas does; locally start `mongod --replSet rs0` once with `rs.initiate()`), because show scheduling and payments use transactions
-   - `JWT_SECRET` and `JWT_REFRESH_SECRET`: two different strong secrets (access and refresh tokens)
+   - `JWT_SECRET`, `JWT_REFRESH_SECRET` and `TICKET_SECRET`: three different strong secrets (access tokens, refresh tokens, ticket QR codes)
    - `MAIL_TRANSPORT`/`SMTP_*` and `CLIENT_URL` for verification and password-reset emails
    - Other configurations as needed
 

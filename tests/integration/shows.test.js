@@ -398,7 +398,7 @@ describe('PATCH /shows/:id/cancel', () => {
       cancellation: { reason: 'Projector failure', cancelledBy: manager._id.toString() },
     });
     expect(again.status).toBe(200);
-    expect(hook).toHaveBeenCalledTimes(1);
+    expect(hook).toHaveBeenCalledTimes(2); // a repeat cancel re-runs the (idempotent) cascade
     expect(await AuditLog.countDocuments({ action: 'show.cancel' })).toBe(1);
     const show = await Show.findById(created._id);
     expect((await show.lockSeats(['A1'], customer._id))).toMatchObject({ success: false, unavailable: ['A1'] });

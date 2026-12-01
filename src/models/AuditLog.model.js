@@ -28,9 +28,11 @@ const AUDIT_ACTIONS = [
   'show.create',
   'show.update',
   'show.cancel',
+  'refund.process',
+  'booking.check_in',
 ];
 
-const AUDIT_TARGET_TYPES = ['User', 'Movie', 'Cinema', 'Hall', 'Show'];
+const AUDIT_TARGET_TYPES = ['User', 'Movie', 'Cinema', 'Hall', 'Show', 'Payment', 'Booking'];
 
 const auditLogSchema = new mongoose.Schema(
   {

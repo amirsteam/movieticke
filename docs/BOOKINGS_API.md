@@ -13,7 +13,9 @@ Every endpoint needs a Bearer access token (**401** without). Response and error
 3. [Holding seats](#holding-seats)
 4. [Creating a booking](#creating-a-booking)
 5. [Reading bookings](#reading-bookings)
-6. [Configuration](#configuration)
+6. [Cancelling a booking](#cancelling-a-booking)
+7. [Tickets and check-in](#tickets-and-check-in)
+8. [Configuration](#configuration)
 
 ---
 
@@ -180,6 +182,95 @@ The owner, an admin, or the manager of the show's cinema. Anyone else gets **404
 
 ---
 
+## Cancelling a booking
+
+### PATCH /bookings/:id/cancel
+
+The owner of a **confirmed** booking (others **404**).
+
+```json
+{ "reason": "Plans changed" }
+```
+
+Allowed until `CANCELLATION_CUTOFF_HOURS` (2) before the show (**409** after). The refund is a percentage of the booking total, from `REFUND_POLICY`:
+
+| Cancelled at least … before the show | Refund |
+| --- | --- |
+| 24 hours | 100% |
+| 6 hours | 50% |
+| 2 hours | 25% |
+
+In one transaction the booking becomes `cancelled` (with `cancellation: { cancelledAt, cancelledBy, reason, refundAmount, refundStatus }`) and its seats become available again (show counters and revenue updated). Then the refund is requested ([PAYMENTS_API.md](./PAYMENTS_API.md#refunds)):
+
+- the gateway refunds it right away → booking `refunded`, `refundStatus: "processed"`;
+- otherwise it waits for an admin → booking `cancelled`, `refundStatus: "pending"`;
+- a 0% window → booking `cancelled`, `refundAmount: 0`, no refund.
+
+**200** `data: { booking }`. **409** not confirmed (pending, already cancelled, …) or past the cutoff.
+
+### Show cancellations
+
+When a manager or admin cancels a show (`PATCH /shows/:id/cancel`), every confirmed booking is cancelled with a **100%** refund and its customer is emailed; pending bookings expire. Repeating the cancel re-runs this safely.
+
+---
+
+## Tickets and check-in
+
+### GET /bookings/:id/ticket
+
+The owner of a **confirmed** booking (others **404**, other statuses **409**).
+
+```json
+{
+  "ticket": {
+    "bookingId": "...",
+    "bookingNumber": "BKG-20261201-K7Q2ZD",
+    "status": "confirmed",
+    "movieTitle": "Kabaddi Kabaddi",
+    "cinemaName": "QFX Civil Mall",
+    "cinemaAddress": "Sundhara, Kathmandu",
+    "hallName": "Audi 1",
+    "showTime": "2026-12-03T12:15:00.000Z",
+    "date": "2026-12-03",
+    "localTime": "18:00",
+    "showType": "3d",
+    "language": "Nepali",
+    "seats": [{ "seatLabel": "A1", "type": "regular" }],
+    "totalSeats": 1,
+    "total": 593.25,
+    "checkedIn": false
+  },
+  "token": "eyJhbGciOiJIUzI1NiIs...",
+  "qrCode": "data:image/png;base64,iVBORw0KGgo...",
+  "validUntil": "2026-12-03T12:45:00.000Z"
+}
+```
+
+The QR code encodes `token`: a JWT signed with `TICKET_SECRET` that holds only `{ typ: "ticket", b: <booking id>, s: <show id> }` and expires when check-in closes. It contains no personal data and can't be edited without invalidating it.
+
+### POST /bookings/check-in
+
+Admin, or the `cinema_manager` of the booking's cinema (customers **403**).
+
+```json
+{ "token": "eyJhbGciOiJIUzI1NiIs..." }
+```
+
+**200** `data: { checkIn: { bookingNumber, name, movieTitle, hallName, localTime, seats, checkedInAt } }`.
+
+| Status | When |
+| --- | --- |
+| **400** | the token is forged, edited, expired or not a ticket |
+| **403** | the ticket is for another cinema |
+| **404** | the booking doesn't exist |
+| **409** | already checked in (also when two scans race: exactly one wins); the booking isn't confirmed (cancelled, refunded, …); outside the window from `CHECKIN_OPENS_MIN_BEFORE` (60) minutes before to `CHECKIN_CLOSES_MIN_AFTER` (30) minutes after the start |
+
+Check-ins are recorded in the audit log (`booking.check_in`). Bookings of a completed show become `completed` if checked in, else `no_show` (hourly job).
+
+A booking-confirmed email with the details and a link to the ticket is sent when the payment is confirmed.
+
+---
+
 ## Configuration
 
 | Variable | Default | |
@@ -189,5 +280,9 @@ The owner, an admin, or the manager of the show's cinema. Anyone else gets **404
 | `SEAT_LOCK_MINUTES` | 10 | hold duration (and pending booking lifetime) |
 | `SERVICE_FEE_PERCENT` | 5 | |
 | `VAT_PERCENT` | 13 | |
+| `CANCELLATION_CUTOFF_HOURS` | 2 | customers can cancel until then |
+| `REFUND_POLICY` | `24=100,6=50,2=25` | hours before the show = refund percent |
+| `TICKET_SECRET` | required | signs ticket QR codes; differs from the JWT secrets |
+| `CHECKIN_OPENS_MIN_BEFORE` / `CHECKIN_CLOSES_MIN_AFTER` | 60 / 30 | check-in window around the start |
 
-The integration tests in `tests/integration/bookings.test.js` (including the HTTP race for one seat) and `tests/unit/pricing.test.js` cover everything above.
+The integration tests in `tests/integration/bookings.test.js` (including the HTTP race for one seat), `tests/integration/post-booking.test.js` (cancellation windows, refunds, the show-cancel cascade, tickets and check-in) and `tests/unit/pricing.test.js` cover everything above.

@@ -4,6 +4,7 @@ const Booking = require('../models/Booking.model');
 const Show = require('../models/Show.model');
 const Movie = require('../models/Movie.model');
 const BookingService = require('./BookingService');
+const MailService = require('./MailService');
 const { getGateway, gatewayFor, gateways } = require('./payments');
 const { toPaisa } = require('./payments/PaymentGateway');
 const {
@@ -220,7 +221,14 @@ class PaymentService {
 
     // Seats were lost (lock expired): drop the stale pending booking too
     if (lateBooking) await BookingService.expireBooking(lateBooking);
-    return this.result(payment._id, outcome);
+
+    const result = await this.result(payment._id, outcome);
+    if (outcome === 'confirmed' && result.booking) {
+      MailService.sendBookingConfirmed(result.booking).catch((error) => {
+        console.error('Failed to send booking confirmation email:', error.message);
+      });
+    }
+    return result;
   }
 
   async markAmountMismatch(payment, lookup) {
@@ -264,6 +272,118 @@ class PaymentService {
     const payment = await Payment.findById(paymentId);
     const booking = payment.booking ? await Booking.findById(payment.booking) : null;
     return { outcome, payment, booking };
+  }
+
+  // =====================================
+  // Refunds
+  // =====================================
+
+  /**
+   * Request a refund of `amount` NPR for a paid payment, then try the gateway's refund
+   * API. Gateways without one leave the refund `pending` for an admin to process
+   * (PATCH /admin/refunds/:paymentId). Idempotent: an existing refund is returned as is.
+   * @returns {Promise<Payment>}
+   */
+  async refund(paymentId, amount, reason) {
+    const payment = await Payment.findById(paymentId);
+    if (!payment) throw new NotFoundError('Payment not found');
+    if (payment.refund && payment.refund.status) return payment;
+    if (payment.status !== 'success') {
+      throw new ConflictError(`A ${payment.status} payment cannot be refunded`);
+    }
+
+    const refundAmount = Math.min(toPaisa(amount), toPaisa(payment.amount)) / 100;
+    const requested = await Payment.findOneAndUpdate(
+      { _id: payment._id, 'refund.status': { $exists: false } },
+      { $set: { refund: { amount: refundAmount, reason, requestedAt: new Date(), status: 'pending' } } },
+      { new: true }
+    );
+    if (!requested) return Payment.findById(payment._id); // requested concurrently
+
+    try {
+      const { refundTransactionId } = await gatewayFor(requested).refund(requested, refundAmount);
+      return this.completeRefund(requested._id, { reference: refundTransactionId });
+    } catch (error) {
+      return requested; // manual processing
+    }
+  }
+
+  /**
+   * Mark a refund done (by the gateway, or manually by an admin with a reference).
+   * Works for requested refunds and for requiresRefund payments without a request.
+   * Updates the payment status, clears requiresRefund, and moves a cancelled booking to
+   * refunded.
+   * @returns {Promise<Payment>}
+   */
+  async completeRefund(paymentId, { reference, amount } = {}) {
+    const payment = await Payment.findById(paymentId);
+    if (!payment) throw new NotFoundError('Payment not found');
+    if (payment.refund && payment.refund.status === 'completed') {
+      throw new ConflictError('This refund has already been processed');
+    }
+    if (!(payment.refund && payment.refund.status) && !payment.requiresRefund) {
+      throw new ConflictError('No refund is due for this payment');
+    }
+
+    const refundAmount = amount !== undefined
+      ? Math.min(toPaisa(amount), toPaisa(payment.amount)) / 100
+      : (payment.refund && payment.refund.amount) || payment.amount;
+    const now = new Date();
+    const updated = await Payment.findOneAndUpdate(
+      { _id: payment._id, 'refund.status': { $ne: 'completed' } },
+      {
+        $set: {
+          'refund.amount': refundAmount,
+          'refund.status': 'completed',
+          'refund.processedAt': now,
+          'refund.refundTransactionId': reference,
+          ...(!(payment.refund && payment.refund.requestedAt) && { 'refund.requestedAt': now }),
+          status: toPaisa(refundAmount) >= toPaisa(payment.amount) ? 'refunded' : 'partial_refund',
+          requiresRefund: false,
+        },
+      },
+      { new: true }
+    );
+    if (!updated) throw new ConflictError('This refund has already been processed');
+
+    if (updated.booking) {
+      await Booking.updateOne(
+        { _id: updated.booking, status: 'cancelled' },
+        { $set: { status: 'refunded', 'cancellation.refundStatus': 'processed' } }
+      );
+    }
+    return updated;
+  }
+
+  /**
+   * Refunds for admins. `pending`: requested but not completed, or flagged
+   * requiresRefund (late or mismatched payments); `completed`; `all`.
+   */
+  async listRefunds({ status, page, limit }) {
+    const due = {
+      $or: [
+        { 'refund.status': { $in: ['pending', 'processing', 'failed'] } },
+        { requiresRefund: true, 'refund.status': { $ne: 'completed' } },
+      ],
+    };
+    const done = { 'refund.status': 'completed' };
+    const criteria = status === 'pending' ? due : status === 'completed' ? done : { $or: [due, done] };
+
+    const skip = (page - 1) * limit;
+    const [data, total] = await Promise.all([
+      Payment.find(criteria)
+        .sort({ 'refund.requestedAt': -1, updatedAt: -1 })
+        .skip(skip)
+        .limit(limit)
+        .populate({ path: 'booking', select: 'bookingNumber status cancellation showDetails.movieTitle showDetails.showTime' })
+        .populate({ path: 'user', select: 'firstName lastName email phone' }),
+      Payment.countDocuments(criteria),
+    ]);
+    const totalPages = Math.ceil(total / limit);
+    return {
+      data,
+      pagination: { page, limit, total, totalPages, hasNextPage: page < totalPages, hasPrevPage: page > 1 },
+    };
   }
 
   // =====================================

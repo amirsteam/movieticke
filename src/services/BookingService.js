@@ -1,4 +1,6 @@
+const mongoose = require('mongoose');
 const BookingRepository = require('../repositories/BookingRepository');
+const Booking = require('../models/Booking.model');
 const ShowRepository = require('../repositories/ShowRepository');
 const PricingService = require('./PricingService');
 const Show = require('../models/Show.model');
@@ -237,6 +239,97 @@ class BookingService {
       await show.releaseSeats(expired.seats.map((s) => s.seatLabel), expired.user);
     }
     return expired;
+  }
+
+  // =====================================
+  // Cancellation
+  // =====================================
+
+  /**
+   * Refund percentage for cancelling `hoursBefore` hours before the show, from
+   * config.booking.refundPolicy (largest matching threshold wins; below all → 0).
+   */
+  refundPercent(hoursBefore) {
+    const rule = config.booking.refundPolicy.find((r) => hoursBefore >= r.hours);
+    return rule ? rule.percent : 0;
+  }
+
+  /**
+   * Customer cancels their confirmed booking until CANCELLATION_CUTOFF_HOURS before the
+   * show; the refund follows the policy table.
+   * @returns {Promise<Booking>}
+   */
+  async cancelBooking(user, bookingId, { reason } = {}) {
+    const booking = await BookingRepository.findById(bookingId).catch(() => null);
+    if (!booking || !booking.user.equals(user._id)) throw new NotFoundError('Booking not found');
+    if (booking.status !== 'confirmed') {
+      throw new ConflictError(`A ${booking.status} booking cannot be cancelled`);
+    }
+
+    const hoursBefore = (booking.showDetails.showTime.getTime() - Date.now()) / (60 * MINUTE);
+    if (hoursBefore < config.booking.cancellationCutoffHours) {
+      throw new ConflictError(
+        `Bookings can be cancelled until ${config.booking.cancellationCutoffHours} hours before the show`
+      );
+    }
+
+    const cancelled = await this.cancelConfirmedBooking(booking, {
+      cancelledBy: user._id,
+      reason: reason || 'Cancelled by customer',
+      percent: this.refundPercent(hoursBefore),
+    });
+    if (!cancelled) throw new ConflictError('This booking has already been cancelled');
+    return cancelled;
+  }
+
+  /**
+   * Cancel a confirmed booking: in one transaction the booking becomes cancelled (with
+   * the refund amount) and its seats are freed; then the refund is requested.
+   * Returns null if the booking was no longer confirmed (idempotent for cascades).
+   * @param {Booking} booking
+   * @param {{cancelledBy: ObjectId, reason: string, percent: number}} options
+   * @returns {Promise<Booking|null>}
+   */
+  async cancelConfirmedBooking(booking, { cancelledBy, reason, percent }) {
+    const refundAmount = Math.round((Math.round(booking.pricing.total * 100) * percent) / 100) / 100;
+    let cancelled = null;
+
+    const session = await mongoose.startSession();
+    try {
+      await session.withTransaction(async () => {
+        cancelled = await Booking.findOneAndUpdate(
+          { _id: booking._id, status: 'confirmed' },
+          {
+            $set: {
+              status: 'cancelled',
+              cancellation: {
+                cancelledAt: new Date(),
+                cancelledBy,
+                reason,
+                refundAmount,
+                ...(refundAmount > 0 && { refundStatus: 'pending' }),
+              },
+            },
+          },
+          { new: true, session }
+        );
+        if (!cancelled) return;
+
+        const show = await Show.findById(booking.show).setOptions({ includeInactive: true }).session(session);
+        if (show) {
+          await show.releaseBookedSeats(booking._id, { session, revenue: booking.pricing.subtotal });
+        }
+      });
+    } finally {
+      await session.endSession();
+    }
+    if (!cancelled) return null;
+
+    if (refundAmount > 0 && cancelled.payment) {
+      const PaymentService = require('./PaymentService'); // lazy: PaymentService requires this module
+      await PaymentService.refund(cancelled.payment, refundAmount, reason);
+    }
+    return BookingRepository.findById(cancelled._id);
   }
 
   // =====================================

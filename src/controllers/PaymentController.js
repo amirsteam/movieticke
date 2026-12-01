@@ -1,5 +1,6 @@
 const asyncHandler = require('../utils/asyncHandler');
 const PaymentService = require('../services/PaymentService');
+const AuditService = require('../services/AuditService');
 const { availableMethods } = require('../services/payments');
 const config = require('../config');
 const { sendSuccess, sendCreated, sendPaginatedResponse } = require('../utils/response');
@@ -56,7 +57,27 @@ const getPayment = asyncHandler(async (req, res) => {
   sendSuccess(res, { payment }, 'Payment retrieved successfully');
 });
 
+/** @route GET /api/v1/admin/refunds (admin) */
+const listRefunds = asyncHandler(async (req, res) => {
+  const result = await PaymentService.listRefunds(req.query);
+  sendPaginatedResponse(res, result, 'Refunds retrieved successfully');
+});
+
+/** @route PATCH /api/v1/admin/refunds/:paymentId (admin) */
+const processRefund = asyncHandler(async (req, res) => {
+  const payment = await PaymentService.completeRefund(req.params.paymentId, req.body);
+  await AuditService.record(
+    { actor: req.user, ip: req.ip, userAgent: req.get('user-agent') },
+    'refund.process',
+    { type: 'Payment', id: payment._id },
+    { amount: payment.refund.amount, reference: req.body.reference }
+  );
+  sendSuccess(res, { payment }, 'Refund marked as processed');
+});
+
 module.exports = {
+  listRefunds,
+  processRefund,
   listMethods,
   initiate,
   esewaCallback: callback('esewa'),

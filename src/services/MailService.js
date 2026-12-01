@@ -71,6 +71,44 @@ class MailService {
     });
   }
 
+  /** Booking confirmed after payment, with the ticket link */
+  async sendBookingConfirmed(booking) {
+    const { nepalDateString, nepalTimeString } = require('../utils/time');
+    const d = booking.showDetails || {};
+    await this.send({
+      to: booking.contactInfo.email,
+      subject: `Your tickets: ${d.movieTitle} (${booking.bookingNumber})`,
+      text:
+        `Namaste ${booking.contactInfo.name},\n\n` +
+        `Your booking ${booking.bookingNumber} is confirmed.\n\n` +
+        `${d.movieTitle}\n${d.cinemaName}, ${d.hallName}\n` +
+        `${d.showTime ? `${nepalDateString(d.showTime)} at ${nepalTimeString(d.showTime)} (Nepal time)` : ''}\n` +
+        `Seats: ${booking.seats.map((s) => s.seatLabel).join(', ')}\n` +
+        `Total paid: NPR ${booking.pricing.total}\n\n` +
+        `Show the QR code from your ticket at the entrance: ${config.clientUrl}/bookings/${booking._id}/ticket`,
+    });
+  }
+
+  /** Booking cancelled (by the customer or because the show was cancelled) */
+  async sendBookingCancelled(booking, { showCancelled = false } = {}) {
+    const d = booking.showDetails || {};
+    const refund = booking.cancellation && booking.cancellation.refundAmount;
+    await this.send({
+      to: booking.contactInfo.email,
+      subject: showCancelled
+        ? `Show cancelled: ${d.movieTitle} (${booking.bookingNumber})`
+        : `Booking cancelled: ${booking.bookingNumber}`,
+      text:
+        `Namaste ${booking.contactInfo.name},\n\n` +
+        (showCancelled
+          ? `We're sorry: the ${d.movieTitle} show at ${d.cinemaName} has been cancelled, so your booking ${booking.bookingNumber} is cancelled.\n`
+          : `Your booking ${booking.bookingNumber} for ${d.movieTitle} has been cancelled.\n`) +
+        (refund > 0
+          ? `A refund of NPR ${refund} is on its way to your original payment method.\n`
+          : 'No refund applies to this cancellation.\n'),
+    });
+  }
+
   async sendPasswordReset(user, token) {
     const link = `${config.clientUrl}/reset-password/${token}`;
     await this.send({

@@ -262,11 +262,16 @@ class ShowService {
   }
 
   /**
-   * Cancel a show that hasn't started. Idempotent. Calls onShowCancelled.
+   * Cancel a show that hasn't started, then cancel/refund its bookings (onShowCancelled).
+   * Idempotent: cancelling an already-cancelled show re-runs the cascade, which only acts
+   * on bookings still left, so a partly failed cascade can be finished this way.
    */
   async cancelShow(context, showId, { reason } = {}) {
     const show = await this.loadManagedShow(context, showId);
-    if (show.status === 'cancelled') return show;
+    if (show.status === 'cancelled') {
+      await this.onShowCancelled(show, context);
+      return show;
+    }
     if (show.status === 'completed' || show.startTime <= new Date()) {
       throw new ConflictError('A show that has started or completed cannot be cancelled');
     }
@@ -292,17 +297,46 @@ class ShowService {
   }
 
   /**
-   * Hook for consequences of a cancellation. Milestone 9 cancels and refunds the show's
-   * bookings here; for now it only logs.
+   * Consequences of a cancelled show: every confirmed booking is cancelled with a 100%
+   * refund and its customer emailed; pending bookings are expired (a payment that still
+   * arrives becomes a late payment, flagged for refund). Idempotent.
    * @param {Show} show
    * @param {Object} context
+   * @returns {Promise<{cancelled: number, expired: number}>}
    */
   async onShowCancelled(show, context) {
-    if (config.env !== 'test') {
-      console.info(
-        `[show.cancelled] show=${show._id} booked=${show.bookedSeats} by=${context.actor._id}: bookings to be refunded (Milestone 9)`
-      );
+    const BookingService = require('./BookingService');
+    const Booking = require('../models/Booking.model');
+    const MailService = require('./MailService');
+    const reason = `Show cancelled${show.cancellation && show.cancellation.reason ? `: ${show.cancellation.reason}` : ''}`;
+
+    let cancelled = 0;
+    const confirmed = await Booking.find({ show: show._id, status: 'confirmed' });
+    for (const booking of confirmed) {
+      const result = await BookingService.cancelConfirmedBooking(booking, {
+        cancelledBy: context.actor._id,
+        reason,
+        percent: 100,
+      });
+      if (result) {
+        cancelled += 1;
+        MailService.sendBookingCancelled(result, { showCancelled: true }).catch((error) => {
+          console.error('Failed to send show cancellation email:', error.message);
+        });
+      }
     }
+
+    let expired = 0;
+    const pending = await Booking.find({ show: show._id, status: 'pending' });
+    for (const booking of pending) {
+      const result = await BookingService.expireBooking(booking);
+      if (result && result.status === 'expired') expired += 1;
+    }
+
+    if (config.env !== 'test') {
+      console.info(`[show.cancelled] show=${show._id} bookingsCancelled=${cancelled} pendingExpired=${expired}`);
+    }
+    return { cancelled, expired };
   }
 
   // =====================================

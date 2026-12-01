@@ -12,7 +12,8 @@ Response and error shapes are the same as in [AUTH_API.md](./AUTH_API.md#convent
 2. [Gateways and their status](#gateways-and-their-status)
 3. [Endpoints](#endpoints)
 4. [Outcomes](#outcomes)
-5. [Configuration](#configuration)
+5. [Refunds](#refunds)
+6. [Configuration](#configuration)
 
 ---
 
@@ -50,7 +51,7 @@ The payment is switched to `success` only if it isn't already, so a repeated or 
 | `esewa` | ePay v2 with HMAC-SHA256 signatures over `signed_field_names`. **The official eSewa doc page could not be read when this was built**, so the scheme follows consistent third-party integration guides and no URL or credential is built in. Offered only when all of `ESEWA_PRODUCT_CODE`, `ESEWA_SECRET_KEY`, `ESEWA_FORM_URL` and `ESEWA_STATUS_URL` are set. **Check the details against <https://developer.esewa.com.np> and run it end to end in eSewa's sandbox before going live.** |
 | `mock` | Deterministic test/development gateway, offered when `PAYMENT_MODE=mock` (the default outside production). Succeeds unless told otherwise (`mockStatus`). |
 
-Refunds through gateway APIs are not wired: eSewa's isn't documented in what could be read, and Khalti's refund page doesn't state the HTTP method. Payments that need refunding are flagged with `requiresRefund: true` (Milestone 9 handles them).
+Refunds through gateway APIs are not wired: eSewa's isn't documented in what could be read, and Khalti's refund page doesn't state the HTTP method. Their refunds are processed by an admin (see [Refunds](#refunds)).
 
 ---
 
@@ -124,6 +125,31 @@ Bearer token. The owner or an admin; others **404**.
 | `pending` | `pending` | unchanged; verify again later |
 | `failed` / `cancelled` | `failed` / `cancelled` | booking `expired`, seats released |
 | `refunded` | `refunded` | unchanged |
+
+---
+
+## Refunds
+
+A refund is requested by a booking cancellation ([BOOKINGS_API.md](./BOOKINGS_API.md#cancelling-a-booking)). It is recorded on the payment as `refund: { amount, reason, requestedAt, status, processedAt, refundTransactionId }`:
+
+- if the gateway can refund through its API, the refund completes at once (`status: "completed"`) and the payment becomes `refunded` (full) or `partial_refund`;
+- otherwise (today: eSewa and Khalti, whose refund APIs aren't wired) it stays `pending` for an admin.
+
+Late or mismatched payments (`requiresRefund: true`, see [Outcomes](#outcomes)) also wait for an admin.
+
+### GET /admin/refunds
+
+Admin. Query: `status` = `pending` (default: requested and not completed, or flagged `requiresRefund`), `completed` or `all`; `page`, `limit`. Paginated payments with `booking` (number, status, movie, time) and `user` (name, email, phone).
+
+### PATCH /admin/refunds/:paymentId
+
+Admin, after refunding the customer outside the API (bank transfer, gateway merchant portal):
+
+```json
+{ "reference": "ESEWA-RF-123", "amount": 593.25 }
+```
+
+`amount` (NPR) defaults to the requested refund, or the full payment for flagged payments. Marks the refund `completed`, the payment `refunded`/`partial_refund`, clears `requiresRefund`, and moves a cancelled booking to `refunded`. **409** already processed or nothing due. Audited as `refund.process`.
 
 ---
 

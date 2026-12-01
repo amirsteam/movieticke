@@ -23,7 +23,7 @@ This plan takes the repo from its current state (scaffold, 7 models, auth module
 | 6 | Seat locking and booking creation | 5 | ☑ |
 | 7 | Payments (eSewa, Khalti) and confirmation | 6 | ☑ (eSewa needs sandbox verification) |
 | 8 | Background jobs | 6, 7 | ☑ |
-| 9 | Cancellation, refunds, check-in, tickets | 7 | ☐ |
+| 9 | Cancellation, refunds, check-in, tickets | 7 | ☑ |
 | 10 | Admin and cinema-manager reporting | 3–9 | ☐ |
 | 11 | Production readiness | all | ☐ |
 
@@ -394,6 +394,8 @@ Write an integration test per job that seeds data, calls run(), and asserts the 
 6. Booking confirmation email with the ticket.
 
 **Done when:** tests cover the cancellation windows, refund amounts, show cancellation cascade, a tampered QR token being rejected, and double check-in being rejected.
+
+**Done (notes for later milestones):** `TICKET_SECRET` is a new required env var (must differ from the JWT secrets). Refund percentages apply to the booking total. Live gateways have no wired refund API, so their refunds wait for `PATCH /admin/refunds/:paymentId`; late payments are not refunded automatically (an admin may re-book instead). Cancelling an already-cancelled show re-runs the idempotent cascade. `Show.releaseBookedSeats` frees a booking's seats atomically and lowers `totalBookings`/`revenue`. The Booking model's status-changing instance methods (`confirm`, `cancel`, `expire`, `checkIn`, `complete`) were removed: they bypassed seats and payments. No separate `staff` role exists: check-in is for admins and the cinema's manager.
 
 #### Prompt
 

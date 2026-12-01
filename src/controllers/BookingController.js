@@ -1,5 +1,6 @@
 const asyncHandler = require('../utils/asyncHandler');
 const BookingService = require('../services/BookingService');
+const TicketService = require('../services/TicketService');
 const { sendSuccess, sendCreated, sendPaginatedResponse } = require('../utils/response');
 
 /**
@@ -43,7 +44,31 @@ const getBooking = asyncHandler(async (req, res) => {
   sendSuccess(res, { booking }, 'Booking retrieved successfully');
 });
 
+/** @route PATCH /api/v1/bookings/:id/cancel */
+const cancelBooking = asyncHandler(async (req, res) => {
+  const booking = await BookingService.cancelBooking(req.user, req.params.id, req.body);
+  sendSuccess(res, { booking }, 'Booking cancelled');
+});
+
+/** @route GET /api/v1/bookings/:id/ticket */
+const getTicket = asyncHandler(async (req, res) => {
+  const ticket = await TicketService.getTicket(req.user, req.params.id);
+  sendSuccess(res, ticket, 'Ticket retrieved successfully');
+});
+
+/** @route POST /api/v1/bookings/check-in */
+const checkIn = asyncHandler(async (req, res) => {
+  const result = await TicketService.checkIn(
+    { actor: req.user, ip: req.ip, userAgent: req.get('user-agent') },
+    req.body.token
+  );
+  sendSuccess(res, { checkIn: result }, 'Checked in');
+});
+
 module.exports = {
+  cancelBooking,
+  getTicket,
+  checkIn,
   lockSeats,
   releaseSeats,
   createBooking,

@@ -28,7 +28,22 @@ const listSchema = Joi.object({
   limit: Joi.number().integer().min(1).max(100).default(20),
 });
 
+const listRefundsSchema = Joi.object({
+  status: Joi.string().valid('pending', 'completed', 'all').default('pending'),
+  page: Joi.number().integer().min(1).default(1),
+  limit: Joi.number().integer().min(1).max(100).default(20),
+});
+
+const processRefundSchema = Joi.object({
+  // Bank or gateway reference of the refund made outside the API
+  reference: Joi.string().trim().min(1).max(200).required(),
+  // NPR; defaults to the requested refund, or the full payment for flagged payments
+  amount: Joi.number().positive().precision(2),
+});
+
 module.exports = {
+  validateListRefunds: validate(listRefundsSchema, 'query'),
+  validateProcessRefund: validate(processRefundSchema),
   validateInitiate: validate(initiateSchema),
   validateVerify: validate(verifySchema),
   validateListPayments: validate(listSchema, 'query'),

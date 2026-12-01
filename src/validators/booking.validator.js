@@ -33,7 +33,17 @@ const myBookingsSchema = Joi.object({
   limit: Joi.number().integer().min(1).max(100).default(20),
 });
 
+const cancelSchema = Joi.object({
+  reason: Joi.string().trim().max(500),
+});
+
+const checkInSchema = Joi.object({
+  token: Joi.string().trim().max(2000).required(),
+});
+
 module.exports = {
+  validateCancel: validate(cancelSchema),
+  validateCheckIn: validate(checkInSchema),
   validateSeatSelection: validate(seatSelectionSchema),
   validateRelease: validate(releaseSchema),
   validateMyBookings: validate(myBookingsSchema, 'query'),

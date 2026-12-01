@@ -6,12 +6,27 @@ require('dotenv').config();
  * Validates required environment variables on startup
  */
 
+/**
+ * "24=100,6=50,2=25" → [{ hours: 24, percent: 100 }, { hours: 6, percent: 50 }, ...],
+ * sorted by hours, largest first.
+ */
+function parseRefundPolicy(text) {
+  const rules = String(text)
+    .split(',')
+    .map((pair) => pair.split('=').map((n) => Number(n.trim())))
+    .filter(([hours, percent]) => Number.isFinite(hours) && Number.isFinite(percent))
+    .map(([hours, percent]) => ({ hours, percent: Math.max(0, Math.min(100, percent)) }));
+  if (!rules.length) throw new Error(`Invalid REFUND_POLICY: "${text}"`);
+  return rules.sort((a, b) => b.hours - a.hours);
+}
+
 const requiredEnvVars = [
   'NODE_ENV',
   'PORT',
   'MONGODB_URI',
   'JWT_SECRET',
   'JWT_REFRESH_SECRET',
+  'TICKET_SECRET',
 ];
 
 /**
@@ -30,6 +45,10 @@ const validateEnv = () => {
 
   if (process.env.JWT_SECRET === process.env.JWT_REFRESH_SECRET) {
     throw new Error('JWT_REFRESH_SECRET must be different from JWT_SECRET');
+  }
+
+  if ([process.env.JWT_SECRET, process.env.JWT_REFRESH_SECRET].includes(process.env.TICKET_SECRET)) {
+    throw new Error('TICKET_SECRET must be different from the JWT secrets');
   }
 
   if (process.env.MAIL_TRANSPORT === 'smtp' && !process.env.SMTP_HOST) {
@@ -102,6 +121,18 @@ const config = {
       ? Number(process.env.SERVICE_FEE_PERCENT)
       : 5,
     vatPercent: process.env.VAT_PERCENT !== undefined ? Number(process.env.VAT_PERCENT) : 13,
+    // Customers can cancel until this many hours before the show
+    cancellationCutoffHours: Number(process.env.CANCELLATION_CUTOFF_HOURS || 2),
+    // "hours=percent" pairs: cancelling at least `hours` before the show refunds `percent`
+    // of the total. Hours between the cutoff and the smallest entry refund 0%.
+    refundPolicy: parseRefundPolicy(process.env.REFUND_POLICY || '24=100,6=50,2=25'),
+  },
+
+  // Tickets (QR codes) and check-in at the cinema
+  tickets: {
+    secret: process.env.TICKET_SECRET,
+    checkInOpensMinutesBefore: parseInt(process.env.CHECKIN_OPENS_MIN_BEFORE, 10) || 60,
+    checkInClosesMinutesAfter: parseInt(process.env.CHECKIN_CLOSES_MIN_AFTER, 10) || 30,
   },
 
   // Base URL of the client app; email links point at <clientUrl>/verify-email/<token> etc.

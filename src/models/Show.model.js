@@ -694,6 +694,49 @@ showSchema.methods.confirmBooking = async function (
 };
 
 /**
+ * Free the seats of a cancelled booking: booked seats with bookedBy = bookingId become
+ * available. Atomic; counters, status and isHousefull are recomputed; totalBookings and
+ * revenue go down when seats were freed. Idempotent (a second call frees nothing).
+ *
+ * @param {string|ObjectId} bookingId
+ * @param {{session?: import('mongoose').ClientSession, revenue?: number}} [options]
+ * @returns {Promise<{released: number}>} 1 if the booking's seats were freed, else 0
+ */
+showSchema.methods.releaseBookedSeats = async function (bookingId, { session, revenue = 0 } = {}) {
+  const booking = toObjectId(bookingId);
+  const isTheBooking = { $and: [{ $eq: ['$$s.status', 'booked'] }, { $eq: ['$$s.bookedBy', booking] }] };
+  const unbooked = {
+    $mergeObjects: [
+      {
+        $arrayToObject: {
+          $filter: {
+            input: { $objectToArray: '$$s' },
+            cond: { $ne: ['$$this.k', 'bookedBy'] },
+          },
+        },
+      },
+      { status: 'available' },
+    ],
+  };
+
+  const result = await this.constructor.updateOne(
+    { _id: this._id, seats: { $elemMatch: { status: 'booked', bookedBy: booking } } },
+    [
+      mapSeatsStage({ $cond: [isTheBooking, unbooked, '$$s'] }),
+      {
+        $set: {
+          totalBookings: { $max: [0, { $subtract: [{ $ifNull: ['$totalBookings', 0] }, 1] }] },
+          revenue: { $max: [0, { $subtract: [{ $ifNull: ['$revenue', 0] }, revenue] }] },
+        },
+      },
+      ...recountStages,
+    ],
+    { session }
+  );
+  return { released: result.modifiedCount };
+};
+
+/**
  * Get available seats
  * @returns {Array<string>} Array of available seat labels
  */

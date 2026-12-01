@@ -99,6 +99,7 @@ const createApp = () => {
         movies: `${config.apiPrefix}/movies`,
         cinemas: `${config.apiPrefix}/cinemas`,
         shows: `${config.apiPrefix}/shows`,
+        bookings: `${config.apiPrefix}/bookings`,
       },
     });
   });

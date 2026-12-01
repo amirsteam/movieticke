@@ -74,6 +74,17 @@ const config = {
     cleaningBufferMinutes: parseInt(process.env.SHOW_CLEANING_BUFFER_MIN, 10) || 15,
   },
 
+  // Bookings and pricing (NPR)
+  booking: {
+    maxSeatsPerBooking: parseInt(process.env.MAX_SEATS_PER_BOOKING, 10) || 10,
+    cutoffMinutes: parseInt(process.env.BOOKING_CUTOFF_MIN, 10) || 30,
+    lockMinutes: parseInt(process.env.SEAT_LOCK_MINUTES, 10) || 10,
+    serviceFeePercent: process.env.SERVICE_FEE_PERCENT !== undefined
+      ? Number(process.env.SERVICE_FEE_PERCENT)
+      : 5,
+    vatPercent: process.env.VAT_PERCENT !== undefined ? Number(process.env.VAT_PERCENT) : 13,
+  },
+
   // Base URL of the client app; email links point at <clientUrl>/verify-email/<token> etc.
   clientUrl: (process.env.CLIENT_URL || 'http://localhost:3000').replace(/\/$/, ''),
 

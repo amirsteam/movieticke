@@ -64,8 +64,12 @@ class NotFoundError extends AppError {
  * 409 Conflict
  */
 class ConflictError extends AppError {
-  constructor(message = 'Resource already exists') {
-    super(message, 409);
+  /**
+   * @param {string} [message]
+   * @param {Array<Object>} [errors] - details, e.g. [{ field: 'seatLabels', seatLabel: 'A1', message }]
+   */
+  constructor(message = 'Resource already exists', errors) {
+    super(message, 409, true, errors);
   }
 }
 

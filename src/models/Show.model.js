@@ -55,7 +55,11 @@ const toObjectId = (id) =>
 const isExpiredLock = (seat, now) =>
   seat.status === 'locked' && (!seat.lockExpiry || seat.lockExpiry <= now);
 
-const isLockable = (seat, now) => seat.status === 'available' || isExpiredLock(seat, now);
+/** Free for `owner`: available, an expired lock, or already locked by `owner` (re-lock extends) */
+const isLockable = (seat, now, owner) =>
+  seat.status === 'available' ||
+  isExpiredLock(seat, now) ||
+  Boolean(owner && seat.status === 'locked' && owner.equals(seat.lockedBy));
 
 const isHeldBy = (seat, owner, now) =>
   seat.status === 'locked' && owner.equals(seat.lockedBy) && seat.lockExpiry > now;
@@ -67,8 +71,12 @@ const expiredLockQuery = (now) => ({
   $or: [{ lockExpiry: { $lte: now } }, { lockExpiry: null }],
 });
 
-const lockableQuery = (now) => ({
-  $or: [{ status: 'available' }, expiredLockQuery(now)],
+const lockableQuery = (now, owner) => ({
+  $or: [
+    { status: 'available' },
+    expiredLockQuery(now),
+    ...(owner ? [{ status: 'locked', lockedBy: owner }] : []),
+  ],
 });
 
 // --- Aggregation expressions (same rules, inside the pipeline; `$$s` is the seat) ---
@@ -478,7 +486,8 @@ showSchema.methods.priceForSeat = function (seat) {
 
 /**
  * Lock seats for a user. All-or-nothing and atomic: succeeds only if EVERY seat is
- * available (or its lock has expired) on an active show at the moment of the update.
+ * available, its lock has expired, or it is already locked by this user (re-locking
+ * extends the lock), on a show that is on sale, at the moment of the update.
  * Expired locks on other seats of the show are released in the same write.
  *
  * Does not refresh this document; reload it if you need the new seat state.
@@ -509,7 +518,7 @@ showSchema.methods.lockSeats = async function (
       status: { $in: BOOKABLE_STATUSES },
       startTime: { $gt: now },
       seats: {
-        $all: labels.map((seatLabel) => ({ $elemMatch: { seatLabel, ...lockableQuery(now) } })),
+        $all: labels.map((seatLabel) => ({ $elemMatch: { seatLabel, ...lockableQuery(now, lockedBy) } })),
       },
     },
     [
@@ -538,7 +547,7 @@ showSchema.methods.lockSeats = async function (
     current && current.isOnSale
       ? labels.filter((label) => {
         const seat = current.seats.find((s) => s.seatLabel === label);
-        return !seat || !isLockable(seat, now);
+        return !seat || !isLockable(seat, now, lockedBy);
       })
       : labels;
   return { success: false, locked: [], unavailable, lockExpiry: null };

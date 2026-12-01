@@ -229,6 +229,11 @@ bookingSchema.index({ user: 1, createdAt: -1 });
 bookingSchema.index({ show: 1, status: 1 });
 bookingSchema.index({ status: 1, createdAt: -1 });
 bookingSchema.index({ status: 1, expiresAt: 1 }); // expiry job: pending bookings past their deadline
+// At most one pending booking per user and show (makes POST /bookings idempotent under races)
+bookingSchema.index(
+  { user: 1, show: 1 },
+  { unique: true, partialFilterExpression: { status: 'pending' }, name: 'one_pending_booking_per_show' }
+);
 bookingSchema.index({ 'showDetails.showDate': 1 });
 bookingSchema.index({ createdAt: -1 });
 

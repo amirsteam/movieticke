@@ -20,7 +20,7 @@ This plan takes the repo from its current state (scaffold, 7 models, auth module
 | 3 | Movies module | 1, 2 | ☑ |
 | 4 | Cinemas and halls module | 1, 2 | ☑ |
 | 5 | Shows and seat map | 3, 4 | ☑ |
-| 6 | Seat locking and booking creation | 5 | ☐ |
+| 6 | Seat locking and booking creation | 5 | ☑ |
 | 7 | Payments (eSewa, Khalti) and confirmation | 6 | ☐ |
 | 8 | Background jobs | 6, 7 | ☐ |
 | 9 | Cancellation, refunds, check-in, tickets | 7 | ☐ |
@@ -280,6 +280,8 @@ Tests: overlap rules (back-to-back shows allowed, overlap rejected), the seat co
 6. Price calculation lives in one `PricingService` so payments, refunds and reports agree.
 
 **Done when:** an end-to-end test locks → books → lists, and a concurrency test has two users race for the same seat through the HTTP API, with one 201 and one 409.
+
+**Done (notes for later milestones):** `Show.lockSeats` now treats seats already locked by the same user as lockable, so re-locking extends atomically. Invariant: a pending booking always matches the seats its user holds (re-lock same seats → extend booking; different selection or release → `expireBooking`). A partial unique index allows one `pending` booking per user and show (`POST /bookings` is idempotent under races). `PricingService.quote(show, labels, { discount })` computes in paisa; Milestone 7 must charge `booking.pricing.total` and verify the gateway amount against it. Unauthorized readers of a booking get 404. `BookingService.expireBooking(booking)` is the Milestone 8 expiry hook. No-single-seat-gap rule not implemented (optional in scope).
 
 #### Prompt
 

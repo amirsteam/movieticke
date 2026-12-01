@@ -13,7 +13,8 @@ const router = express.Router();
  * - /movies   docs/MOVIES_API.md   catalogue (+ /movies/:idOrSlug/showtimes, docs/SHOWS_API.md)
  * - /cinemas  docs/CINEMAS_API.md  cinemas and /cinemas/:cinemaId/halls
  * - /shows    docs/SHOWS_API.md    scheduling, listings, seat maps
- * Planned: /bookings (Milestone 6), /payments (Milestone 7).
+ * - /bookings docs/BOOKINGS_API.md seat holds, pending bookings, my bookings
+ * Planned: /payments (Milestone 7).
  */
 
 // Health check for API
@@ -31,11 +32,13 @@ const adminRoutes = require('./admin.routes');
 const movieRoutes = require('./movie.routes');
 const cinemaRoutes = require('./cinema.routes');
 const showRoutes = require('./show.routes');
+const bookingRoutes = require('./booking.routes');
 
 router.use('/auth', authRoutes);
 router.use('/admin', adminRoutes);
 router.use('/movies', movieRoutes);
 router.use('/cinemas', cinemaRoutes);
 router.use('/shows', showRoutes);
+router.use('/bookings', bookingRoutes);
 
 module.exports = router;

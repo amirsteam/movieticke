@@ -137,6 +137,34 @@ describe('Show.lockSeats', () => {
     expectConsistent(doc);
   });
 
+  test('re-locking seats you hold extends the lock (atomically, with new seats)', async () => {
+    const show = await createShow({ seatCount: 3 });
+    const me = newUserId();
+    await lockDirectly(show, 'A1', me, new Date(Date.now() + MINUTE)); // expires in 1 minute
+
+    const result = await show.lockSeats(['A1', 'A2'], me);
+
+    expect(result.success).toBe(true);
+    const doc = await reload(show);
+    expect(seat(doc, 'A1').lockExpiry.getTime()).toBe(result.lockExpiry.getTime());
+    expect(result.lockExpiry.getTime() - Date.now()).toBeGreaterThan(9 * MINUTE);
+    expect(seat(doc, 'A2').lockedBy).toEqual(me);
+    expectConsistent(doc);
+  });
+
+  test.each([
+    ['a scheduled (not on sale) show', { status: 'scheduled' }],
+    ['a cancelled show', { status: 'cancelled' }],
+    ['a show that has started', { startTime: new Date(Date.now() - MINUTE) }],
+  ])('fails on %s', async (_, overrides) => {
+    const show = await createShow({ seatCount: 3 });
+    await Show.updateOne({ _id: show._id }, overrides);
+
+    const result = await show.lockSeats(['A1'], newUserId());
+
+    expect(result).toMatchObject({ success: false, unavailable: ['A1'] });
+  });
+
   test('fails on an inactive show', async () => {
     const show = await createShow({ seatCount: 3, isActive: false });
 

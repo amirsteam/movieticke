@@ -1,19 +1,33 @@
+const fs = require('fs');
+const path = require('path');
 const express = require('express');
 const helmet = require('helmet');
 const cors = require('cors');
 const compression = require('compression');
-const morgan = require('morgan');
 const rateLimit = require('express-rate-limit');
 
 const config = require('./config');
+const requestLogger = require('./middlewares/requestLogger');
+const rejectOperators = require('./middlewares/rejectOperators');
 const { errorHandler, notFoundHandler } = require('./middlewares/errorHandler');
 
 // Register every Mongoose model up front, so populate() across refs (e.g. User.preferredCinemas → Cinema)
 // works even when no route has required the referenced model yet.
 require('./models');
 
+const OPENAPI_PATH = path.join(__dirname, '..', 'docs', 'openapi.yaml');
+
+/** The OpenAPI document (docs/openapi.yaml), with the server URL from config */
+const loadOpenApi = () => {
+  const YAML = require('yaml');
+  const spec = YAML.parse(fs.readFileSync(OPENAPI_PATH, 'utf8'));
+  spec.servers = [{ url: config.apiPrefix, description: 'This server' }];
+  return spec;
+};
+
 /**
- * Initialize Express application with middleware and security configurations
+ * Initialize Express application with middleware and security configurations.
+ * No database or listen side effects (server.js does those), so tests use it directly.
  * @returns {Express.Application}
  */
 const createApp = () => {
@@ -24,99 +38,68 @@ const createApp = () => {
   // be injected through the URL. Joi validators still define what each route accepts.
   app.set('query parser', 'simple');
 
+  // Behind a load balancer, trust its X-Forwarded-For so req.ip is the client (TRUST_PROXY)
+  app.set('trust proxy', config.trustProxy);
+  app.disable('x-powered-by');
+
   // =====================================
-  // Security Middleware
+  // Logging, security, parsing
   // =====================================
 
-  // Set security HTTP headers
+  app.use(requestLogger); // request id (X-Request-Id) + one log line per request
   app.use(helmet());
-
-  // Enable CORS
   app.use(cors(config.cors));
-
-  // Rate limiting to prevent brute force attacks
-  const limiter = rateLimit({
-    windowMs: config.rateLimit.windowMs,
-    max: config.rateLimit.max,
-    message: 'Too many requests from this IP, please try again later.',
-    standardHeaders: true,
-    legacyHeaders: false,
-  });
-  app.use('/api', limiter);
-
-  // =====================================
-  // Parsing Middleware
-  // =====================================
-
-  // Body parser - reading data from body into req.body
-  app.use(express.json({ limit: '10mb' }));
-  app.use(express.urlencoded({ extended: true, limit: '10mb' }));
-
-  // =====================================
-  // Logging & Compression
-  // =====================================
-
-  // HTTP request logger (only in development)
-  if (config.env === 'development') {
-    app.use(morgan('dev'));
-  }
-
-  // Compress all responses
   app.use(compression());
 
+  app.use('/health', require('./routes/health.routes'));
+
+  app.use(
+    '/api',
+    rateLimit({
+      windowMs: config.rateLimit.windowMs,
+      max: config.rateLimit.max,
+      message: 'Too many requests from this IP, please try again later.',
+      standardHeaders: true,
+      legacyHeaders: false,
+    })
+  );
+
+  app.use(express.json({ limit: '1mb' }));
+  app.use(express.urlencoded({ extended: false, limit: '1mb' }));
+  app.use(rejectOperators);
+
   // =====================================
-  // Health Check Endpoint
+  // API documentation (Swagger UI), outside production by default
   // =====================================
 
-  app.get('/health', (req, res) => {
-    res.status(200).json({
-      status: 'success',
-      message: 'Server is running',
-      timestamp: new Date().toISOString(),
-      environment: config.env,
-    });
-  });
+  if (config.apiDocs.enabled) {
+    const swaggerUi = require('swagger-ui-express');
+    const spec = loadOpenApi();
+    app.get('/api-docs/openapi.json', (req, res) => res.json(spec));
+    app.use('/api-docs', swaggerUi.serve, swaggerUi.setup(spec, { customSiteTitle: 'Nepali Cinema API' }));
+  }
 
   // =====================================
-  // API Routes
+  // API
   // =====================================
 
-  // Mount API routes
-  const routes = require('./routes');
-  app.use(config.apiPrefix, routes);
+  app.use(config.apiPrefix, require('./routes'));
 
-  // API root endpoint
   app.get(config.apiPrefix, (req, res) => {
     res.status(200).json({
       success: true,
       message: 'Nepali Cinema Booking System API',
       version: '1.0.0',
-      endpoints: {
-        health: '/health',
-        api: config.apiPrefix,
-        auth: `${config.apiPrefix}/auth`,
-        admin: `${config.apiPrefix}/admin`,
-        movies: `${config.apiPrefix}/movies`,
-        cinemas: `${config.apiPrefix}/cinemas`,
-        shows: `${config.apiPrefix}/shows`,
-        bookings: `${config.apiPrefix}/bookings`,
-        payments: `${config.apiPrefix}/payments`,
-        manager: `${config.apiPrefix}/manager`,
-      },
+      docs: config.apiDocs.enabled ? '/api-docs' : 'docs/openapi.yaml in the repository',
+      health: '/health/ready',
     });
   });
 
-  // =====================================
-  // Error Handling
-  // =====================================
-
-  // Handle unhandled routes (404)
   app.use(notFoundHandler);
-
-  // Global error handler
   app.use(errorHandler);
 
   return app;
 };
 
 module.exports = createApp;
+module.exports.loadOpenApi = loadOpenApi;

@@ -2,91 +2,66 @@ const createApp = require('./app');
 const config = require('./config');
 const database = require('./config/database');
 const scheduler = require('./jobs/scheduler');
+const logger = require('./utils/logger');
+
+const SHUTDOWN_TIMEOUT_MS = 10000;
 
 /**
- * Start the Express server
+ * Start the HTTP server: connect to MongoDB, listen, start background jobs when enabled,
+ * and shut down gracefully on SIGTERM/SIGINT (stop accepting requests, wait for running
+ * jobs, close MongoDB).
  */
 const startServer = async () => {
   try {
-    // Connect to MongoDB
-    console.log('🔌 Connecting to MongoDB...');
+    logger.info('connecting to MongoDB');
     await database.connect();
 
-    // Create Express app
     const app = createApp();
-
-    // Start listening
     const server = app.listen(config.port, () => {
-      console.log('');
-      console.log('═════════════════════════════════════════════════');
-      console.log('  🎬 Nepali Cinema Booking System - Backend API');
-      console.log('═════════════════════════════════════════════════');
-      console.log(`  Environment:  ${config.env}`);
-      console.log(`  Port:         ${config.port}`);
-      console.log(`  API Prefix:   ${config.apiPrefix}`);
-      console.log(`  URL:          http://localhost:${config.port}`);
-      console.log(`  Health:       http://localhost:${config.port}/health`);
-      console.log('═════════════════════════════════════════════════');
-      console.log('');
-      console.log('✅ Server is running and ready to accept requests');
-      console.log('');
-
-      // Background jobs run on exactly one instance (JOBS_ENABLED=true)
+      logger.info(
+        { port: config.port, apiPrefix: config.apiPrefix, apiDocs: config.apiDocs.enabled },
+        'Nepali Cinema Booking API listening'
+      );
       if (config.jobs.enabled) {
-        const jobs = scheduler.start();
-        console.log(`⏱️  Background jobs scheduled: ${jobs.join(', ')}`);
+        logger.info({ jobs: scheduler.start() }, 'background jobs scheduled');
       }
     });
 
-    // Handle graceful shutdown
-    const gracefulShutdown = async (signal) => {
-      console.log(`\n⚠️  ${signal} received, shutting down gracefully...`);
+    let shuttingDown = false;
+    const gracefulShutdown = (signal) => {
+      if (shuttingDown) return;
+      shuttingDown = true;
+      logger.info({ signal }, 'shutting down');
+
+      setTimeout(() => {
+        logger.error('forced shutdown after timeout');
+        process.exit(1);
+      }, SHUTDOWN_TIMEOUT_MS).unref();
 
       server.close(async () => {
-        console.log('🔌 HTTP server closed');
-
         await scheduler.stop(); // waits for job runs in progress
         await database.disconnect();
-        console.log('👋 Process terminated');
+        logger.info('shutdown complete');
         process.exit(0);
       });
-
-      // Force shutdown after 10 seconds
-      setTimeout(() => {
-        console.error('⚠️  Forced shutdown after timeout');
-        process.exit(1);
-      }, 10000);
     };
 
-    // Listen for termination signals
     process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
     process.on('SIGINT', () => gracefulShutdown('SIGINT'));
 
-    // Handle unhandled promise rejections
     process.on('unhandledRejection', (err) => {
-      console.error('💥 UNHANDLED REJECTION! Shutting down...');
-      console.error(err.name, err.message);
-      console.error(err.stack);
-
-      server.close(() => {
-        process.exit(1);
-      });
+      logger.fatal({ err }, 'unhandled promise rejection, shutting down');
+      gracefulShutdown('unhandledRejection');
     });
 
-    // Handle uncaught exceptions
     process.on('uncaughtException', (err) => {
-      console.error('💥 UNCAUGHT EXCEPTION! Shutting down...');
-      console.error(err.name, err.message);
-      console.error(err.stack);
+      logger.fatal({ err }, 'uncaught exception, exiting');
       process.exit(1);
     });
-
   } catch (error) {
-    console.error('❌ Failed to start server:', error.message);
-    console.error(error.stack);
+    logger.fatal({ err: error }, 'failed to start server');
     process.exit(1);
   }
 };
 
-// Start the server
 startServer();

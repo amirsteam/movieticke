@@ -38,13 +38,14 @@ Paginated lists put the items in `data` and add `pagination`:
 
 ### Error body
 
-Same shape in every environment; development also adds `stack`.
+Same shape in every environment; development also adds `stack`. `requestId` matches the `X-Request-Id` response header and the server's log lines; quote it when reporting a problem.
 
 ```json
 {
   "success": false,
   "message": "Validation failed",
-  "errors": [{ "field": "email", "message": "Please provide a valid email address" }]
+  "errors": [{ "field": "email", "message": "Please provide a valid email address" }],
+  "requestId": "1b4e28ba-2fa1-11d2-883f-0016d3cca427"
 }
 ```
 
@@ -57,12 +58,12 @@ Same shape in every environment; development also adds `stack`.
 | 403 | Logged in but the role is not allowed |
 | 404 | Resource or route not found |
 | 409 | Conflict: email/phone already registered, last active admin |
-| 413 | Request body too large (limit 10 MB) |
+| 413 | Request body too large (limit 1 MB) |
 | 422 | Validation failed (see `errors`) |
 | 429 | Rate limit exceeded |
 | 500 | Unexpected server error (generic message outside development) |
 
-**Query strings** are parsed flat: `?role[$ne]=x` is the literal key `role[$ne]`, never an object, and unknown keys are dropped by validation.
+**Query strings** are parsed flat: `?role[$ne]=x` is the literal key `role[$ne]`, never an object, and unknown keys are dropped by validation. Keys that start with `$` or contain `.` anywhere in the body, query or path are rejected with **400**.
 
 ---
 

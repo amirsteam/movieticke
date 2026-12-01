@@ -18,14 +18,7 @@ const router = express.Router();
  * - /manager  docs/ADMIN_API.md   cinema-manager dashboard, sales, door lists (+ /admin reports)
  */
 
-// Health check for API
-router.get('/health', (req, res) => {
-  res.status(200).json({
-    success: true,
-    message: 'API is healthy',
-    timestamp: new Date().toISOString(),
-  });
-});
+// Health checks live at /health/live and /health/ready (routes/health.routes.js)
 
 // Mount feature routes
 const authRoutes = require('./auth.routes');

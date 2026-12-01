@@ -1,11 +1,12 @@
 const config = require('../config');
 const { AppError } = require('../utils/errors');
+const logger = require('../utils/logger');
 
 /**
  * Global error handling.
  *
  * Every error response has the same shape in every environment:
- *   { success: false, message, errors? }        (errors: [{ field, message }])
+ *   { success: false, message, errors?, requestId }   (errors: [{ field, message }])
  * In development the body also includes `stack`, and unexpected errors show their
  * real message. Elsewhere unexpected errors are logged and answered with a generic 500.
  */
@@ -63,8 +64,8 @@ const errorHandler = (err, req, res, next) => {
   const isDev = config.env === 'development';
   const operational = toOperationalError(err);
 
-  if (!operational && config.env !== 'test') {
-    console.error('ERROR 💥', err);
+  if (!operational) {
+    (req.log || logger).error({ err }, 'unexpected error');
   }
 
   const statusCode = operational ? operational.statusCode : 500;
@@ -74,6 +75,8 @@ const errorHandler = (err, req, res, next) => {
     success: false,
     message,
     ...(operational && operational.errors && { errors: operational.errors }),
+    // Quote this id when reporting a problem; it is on the server's log lines too
+    ...(req.id && { requestId: req.id }),
     ...(isDev && { stack: err.stack }),
   });
 };

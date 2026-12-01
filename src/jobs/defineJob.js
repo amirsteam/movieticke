@@ -1,4 +1,4 @@
-const config = require('../config');
+const logger = require('../utils/logger');
 
 /**
  * Wrap a job function with an in-process overlap guard and a one-line log.
@@ -14,27 +14,23 @@ const config = require('../config');
  */
 const defineJob = (name, fn) => {
   let current = null;
-
-  const log = (line) => {
-    if (config.env !== 'test') console.log(`[job:${name}] ${line}`);
-  };
+  const log = logger.child({ job: name });
 
   return {
     name,
     async run() {
       if (current) {
-        log('skipped: previous run still in progress');
+        log.warn('skipped: previous run still in progress');
         return { skipped: true };
       }
       const started = Date.now();
       current = (async () => fn())();
       try {
         const counts = await current;
-        const summary = Object.entries(counts || {}).map(([k, v]) => `${k}=${v}`).join(' ');
-        log(`done in ${Date.now() - started}ms ${summary}`.trim());
+        log.info({ ...counts, durationMs: Date.now() - started }, 'job done');
         return counts;
       } catch (error) {
-        log(`failed after ${Date.now() - started}ms: ${error.message}`);
+        log.error({ err: error, durationMs: Date.now() - started }, 'job failed');
         throw error;
       } finally {
         current = null;

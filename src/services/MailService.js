@@ -1,4 +1,5 @@
 const config = require('../config');
+const logger = require('../utils/logger');
 
 /**
  * Outgoing email.
@@ -33,7 +34,12 @@ class MailService {
       return;
     }
 
-    console.log(`📧 [mail:console] to=${mail.to} subject="${mail.subject}"\n${mail.text}\n`);
+    // The body (with its one-time links) is only logged in development
+    if (config.env === 'development') {
+      logger.info({ mail: { to: mail.to, subject: mail.subject }, body: mail.text }, 'email (console transport)');
+    } else {
+      logger.warn({ mail: { to: mail.to, subject: mail.subject } }, 'email not sent: MAIL_TRANSPORT=console');
+    }
   }
 
   getSmtpTransporter() {

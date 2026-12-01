@@ -1,0 +1,1373 @@
+openapi: 3.0.3
+info:
+  title: Nepali Cinema Booking API
+  version: 1.0.0
+  description: |
+    Backend for booking cinema tickets in Nepal: movies, cinemas and halls, shows and seat
+    maps, seat holds, bookings, payments (Khalti, eSewa), cancellations and refunds,
+    tickets with QR check-in, and admin/manager reports.
+
+    **Conventions.** Success bodies are `{ success: true, message, data }`; lists add a
+    top-level `pagination`. Errors are `{ success: false, message, errors?, requestId }`.
+    Amounts are NPR. Instants are UTC; `date` parameters are Nepal calendar days
+    (Asia/Kathmandu, UTC+05:45). Send `Authorization: Bearer <accessToken>` where a lock
+    icon is shown. Every response carries `X-Request-Id`.
+
+    Detailed behaviour per module: docs/AUTH_API.md, MOVIES_API.md, CINEMAS_API.md,
+    SHOWS_API.md, BOOKINGS_API.md, PAYMENTS_API.md, ADMIN_API.md.
+servers:
+  - url: /api/v1
+tags:
+  - name: Health
+  - name: Auth
+  - name: Admin
+  - name: Movies
+  - name: Cinemas
+  - name: Halls
+  - name: Shows
+  - name: Bookings
+  - name: Payments
+  - name: Reports
+
+paths:
+  # ===================================================================== Health
+  /health:
+    servers: [{ url: / }]
+    get:
+      tags: [Health]
+      summary: Readiness (same as /health/ready)
+      responses:
+        '200': { $ref: '#/components/responses/Ready' }
+        '503': { $ref: '#/components/responses/NotReady' }
+  /health/live:
+    servers: [{ url: / }]
+    get:
+      tags: [Health]
+      summary: Liveness (process is up; no database check)
+      responses:
+        '200':
+          description: Alive
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: ok }
+                  uptimeSeconds: { type: integer }
+  /health/ready:
+    servers: [{ url: / }]
+    get:
+      tags: [Health]
+      summary: Readiness (MongoDB answers a ping)
+      responses:
+        '200': { $ref: '#/components/responses/Ready' }
+        '503': { $ref: '#/components/responses/NotReady' }
+  /:
+    get:
+      tags: [Health]
+      summary: API root (version and links)
+      responses:
+        '200': { description: API information }
+
+  # ===================================================================== Auth
+  /auth/register:
+    post:
+      tags: [Auth]
+      summary: Register a customer (emails a verification link)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [firstName, lastName, email, phone, password, confirmPassword]
+              properties:
+                firstName: { type: string, minLength: 2, maxLength: 50 }
+                lastName: { type: string, minLength: 2, maxLength: 50 }
+                email: { type: string, format: email }
+                phone: { $ref: '#/components/schemas/NepaliPhone' }
+                password: { $ref: '#/components/schemas/Password' }
+                confirmPassword: { type: string }
+                preferredLanguage: { type: string, enum: [en, ne], default: ne }
+                role: { type: string, enum: [customer], default: customer }
+      responses:
+        '201': { $ref: '#/components/responses/Session' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Validation' }
+  /auth/login:
+    post:
+      tags: [Auth]
+      summary: Log in with email or phone
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [emailOrPhone, password]
+              properties:
+                emailOrPhone: { type: string, example: ram@example.com }
+                password: { type: string }
+      responses:
+        '200': { $ref: '#/components/responses/Session' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '422': { $ref: '#/components/responses/Validation' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+  /auth/refresh-token:
+    post:
+      tags: [Auth]
+      summary: Exchange a refresh token for a new pair (the old one stops working)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [refreshToken]
+              properties:
+                refreshToken: { type: string }
+      responses:
+        '200':
+          description: New tokens
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Success'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/Tokens' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '422': { $ref: '#/components/responses/Validation' }
+  /auth/logout:
+    post:
+      tags: [Auth]
+      summary: End the session of a refresh token
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                refreshToken: { type: string }
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /auth/logout-all:
+    post:
+      tags: [Auth]
+      summary: End every session
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /auth/me:
+    get:
+      tags: [Auth]
+      summary: Current user
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { $ref: '#/components/responses/UserResponse' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    patch:
+      tags: [Auth]
+      summary: Update profile
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                firstName: { type: string, minLength: 2, maxLength: 50 }
+                lastName: { type: string, minLength: 2, maxLength: 50 }
+                dateOfBirth: { type: string, format: date }
+                gender: { type: string, enum: [male, female, other, prefer_not_to_say] }
+                avatar: { type: string, format: uri }
+                preferredLanguage: { type: string, enum: [en, ne] }
+                preferredCinemas: { type: array, items: { $ref: '#/components/schemas/ObjectId' } }
+      responses:
+        '200': { $ref: '#/components/responses/UserResponse' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '422': { $ref: '#/components/responses/Validation' }
+  /auth/change-password:
+    patch:
+      tags: [Auth]
+      summary: Change password (ends every session)
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [currentPassword, newPassword, confirmNewPassword]
+              properties:
+                currentPassword: { type: string }
+                newPassword: { $ref: '#/components/schemas/Password' }
+                confirmNewPassword: { type: string }
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '422': { $ref: '#/components/responses/Validation' }
+  /auth/verify-email/{token}:
+    get:
+      tags: [Auth]
+      summary: Verify an email address with the emailed token
+      parameters: [{ $ref: '#/components/parameters/LinkToken' }]
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '422': { $ref: '#/components/responses/Validation' }
+  /auth/resend-verification:
+    post:
+      tags: [Auth]
+      summary: Email a new verification link
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+  /auth/forgot-password:
+    post:
+      tags: [Auth]
+      summary: Email a password reset link (same answer whether or not the email exists)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email: { type: string, format: email }
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+        '422': { $ref: '#/components/responses/Validation' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+  /auth/reset-password/{token}:
+    post:
+      tags: [Auth]
+      summary: Set a new password with the emailed token (ends every session)
+      parameters: [{ $ref: '#/components/parameters/LinkToken' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [password, confirmPassword]
+              properties:
+                password: { $ref: '#/components/schemas/Password' }
+                confirmPassword: { type: string }
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '422': { $ref: '#/components/responses/Validation' }
+
+  # ===================================================================== Admin (users, audit, refunds, reports)
+  /admin/users:
+    get:
+      tags: [Admin]
+      summary: Users of any status, newest first
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Limit'
+        - { name: role, in: query, schema: { $ref: '#/components/schemas/Role' } }
+        - { name: isActive, in: query, schema: { type: boolean } }
+      responses:
+        '200': { $ref: '#/components/responses/Page' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/Validation' }
+    post:
+      tags: [Admin]
+      summary: Create an admin or cinema manager
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [firstName, lastName, email, phone, password, role]
+              properties:
+                firstName: { type: string }
+                lastName: { type: string }
+                email: { type: string, format: email }
+                phone: { $ref: '#/components/schemas/NepaliPhone' }
+                password: { $ref: '#/components/schemas/Password' }
+                role: { type: string, enum: [admin, cinema_manager] }
+                preferredLanguage: { type: string, enum: [en, ne] }
+      responses:
+        '201': { $ref: '#/components/responses/UserResponse' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Validation' }
+  /admin/users/search:
+    get:
+      tags: [Admin]
+      summary: Search users by name or email (literal, case-insensitive)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: q, in: query, required: true, schema: { type: string, minLength: 1, maxLength: 100 } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 50, default: 20 } }
+      responses:
+        '200': { $ref: '#/components/responses/Data' }
+        '422': { $ref: '#/components/responses/Validation' }
+  /admin/users/{id}:
+    get:
+      tags: [Admin]
+      summary: A user (any status)
+      security: [{ bearerAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { $ref: '#/components/responses/UserResponse' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /admin/users/{id}/role:
+    patch:
+      tags: [Admin]
+      summary: Change a user's role (not your own; never the last active admin)
+      security: [{ bearerAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [role]
+              properties:
+                role: { $ref: '#/components/schemas/Role' }
+      responses:
+        '200': { $ref: '#/components/responses/UserResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /admin/users/{id}/deactivate:
+    patch:
+      tags: [Admin]
+      summary: Deactivate a user and end their sessions
+      security: [{ bearerAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { $ref: '#/components/responses/UserResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /admin/users/{id}/activate:
+    patch:
+      tags: [Admin]
+      summary: Reactivate a user and clear a login lock
+      security: [{ bearerAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { $ref: '#/components/responses/UserResponse' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /admin/audit-logs:
+    get:
+      tags: [Admin]
+      summary: Audit log of privileged actions, newest first
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Limit'
+        - { name: action, in: query, schema: { type: string, example: user.deactivate } }
+        - { name: actor, in: query, schema: { $ref: '#/components/schemas/ObjectId' } }
+        - { name: target, in: query, schema: { $ref: '#/components/schemas/ObjectId' } }
+      responses:
+        '200': { $ref: '#/components/responses/Page' }
+        '422': { $ref: '#/components/responses/Validation' }
+  /admin/refunds:
+    get:
+      tags: [Admin]
+      summary: Refunds to process (requested or flagged requiresRefund) or processed
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: status, in: query, schema: { type: string, enum: [pending, completed, all], default: pending } }
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200': { $ref: '#/components/responses/Page' }
+  /admin/refunds/{paymentId}:
+    patch:
+      tags: [Admin]
+      summary: Mark a refund processed outside the API
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: paymentId, in: path, required: true, schema: { $ref: '#/components/schemas/ObjectId' } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reference]
+              properties:
+                reference: { type: string, maxLength: 200 }
+                amount: { type: number, description: NPR; defaults to the requested refund }
+      responses:
+        '200': { $ref: '#/components/responses/Data' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Validation' }
+  /admin/dashboard:
+    get:
+      tags: [Reports]
+      summary: Users, sales today/7d/30d, top movies, occupancy, pending refunds
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { $ref: '#/components/responses/Data' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /admin/reports/sales:
+    get:
+      tags: [Reports]
+      summary: Sales report (JSON or CSV)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/From'
+        - $ref: '#/components/parameters/To'
+        - $ref: '#/components/parameters/GroupBy'
+        - $ref: '#/components/parameters/Format'
+      responses:
+        '200': { $ref: '#/components/responses/SalesReport' }
+        '422': { $ref: '#/components/responses/Validation' }
+  /admin/lookup:
+    get:
+      tags: [Reports]
+      summary: Find bookings and payments by booking number, transaction id, phone or email
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: q, in: query, required: true, schema: { type: string, minLength: 3, maxLength: 100 } }
+      responses:
+        '200': { $ref: '#/components/responses/Data' }
+        '422': { $ref: '#/components/responses/Validation' }
+
+  # ===================================================================== Manager
+  /manager/dashboard:
+    get:
+      tags: [Reports]
+      summary: Dashboard for the manager's cinemas
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { $ref: '#/components/responses/Data' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /manager/reports/sales:
+    get:
+      tags: [Reports]
+      summary: Sales report for the manager's cinemas (JSON or CSV)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/From'
+        - $ref: '#/components/parameters/To'
+        - $ref: '#/components/parameters/GroupBy'
+        - $ref: '#/components/parameters/Format'
+      responses:
+        '200': { $ref: '#/components/responses/SalesReport' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /manager/shows/{id}/bookings:
+    get:
+      tags: [Reports]
+      summary: Door list of a show (manager of its cinema, or admin)
+      security: [{ bearerAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { $ref: '#/components/responses/Data' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  # ===================================================================== Movies
+  /movies:
+    get:
+      tags: [Movies]
+      summary: Browse movies (filters, text search, sort)
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Limit'
+        - { name: status, in: query, schema: { type: string, enum: [coming_soon, now_showing, ended, archived] } }
+        - { name: genre, in: query, schema: { type: string, example: Comedy } }
+        - { name: language, in: query, schema: { type: string, enum: [Nepali, Hindi, English, Newari, Maithili, Other] } }
+        - { name: rating, in: query, schema: { type: string, enum: [U, U/A, A, S] } }
+        - { name: q, in: query, schema: { type: string, maxLength: 100 } }
+        - { name: sort, in: query, schema: { type: string, enum: [releaseDate, -releaseDate, popularity, -popularity, rating, -rating, title, -title] } }
+        - { name: includeInactive, in: query, description: Admins only, schema: { type: boolean } }
+      responses:
+        '200': { $ref: '#/components/responses/Page' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/Validation' }
+    post:
+      tags: [Movies]
+      summary: Create a movie (admin)
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/MovieInput' }
+      responses:
+        '201': { $ref: '#/components/responses/Data' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/Validation' }
+  /movies/featured:
+    get:
+      tags: [Movies]
+      summary: Featured movies (showing or coming soon)
+      parameters: [{ $ref: '#/components/parameters/Page' }, { $ref: '#/components/parameters/Limit' }]
+      responses:
+        '200': { $ref: '#/components/responses/Page' }
+  /movies/now-showing:
+    get:
+      tags: [Movies]
+      summary: Movies now showing
+      parameters: [{ $ref: '#/components/parameters/Page' }, { $ref: '#/components/parameters/Limit' }]
+      responses:
+        '200': { $ref: '#/components/responses/Page' }
+  /movies/coming-soon:
+    get:
+      tags: [Movies]
+      summary: Movies coming soon
+      parameters: [{ $ref: '#/components/parameters/Page' }, { $ref: '#/components/parameters/Limit' }]
+      responses:
+        '200': { $ref: '#/components/responses/Page' }
+  /movies/{idOrSlug}:
+    get:
+      tags: [Movies]
+      summary: A movie by id or slug
+      parameters: [{ $ref: '#/components/parameters/IdOrSlug' }]
+      responses:
+        '200': { $ref: '#/components/responses/Data' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [Movies]
+      summary: Update a movie (admin; status via /status)
+      security: [{ bearerAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/IdOrSlug' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/MovieInput'
+                - type: object
+                  properties:
+                    regenerateSlug: { type: boolean }
+      responses:
+        '200': { $ref: '#/components/responses/Data' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/Validation' }
+    delete:
+      tags: [Movies]
+      summary: Soft-delete a movie (admin; refused with upcoming shows)
+      security: [{ bearerAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/IdOrSlug' }]
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /movies/{idOrSlug}/status:
+    patch:
+      tags: [Movies]
+      summary: Move along coming_soon → now_showing → ended → archived (admin)
+      security: [{ bearerAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/IdOrSlug' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: { type: string, enum: [coming_soon, now_showing, ended, archived] }
+      responses:
+        '200': { $ref: '#/components/responses/Data' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /movies/{idOrSlug}/showtimes:
+    get:
+      tags: [Shows]
+      summary: A movie's shows on a Nepal day, grouped by cinema and hall
+      parameters:
+        - $ref: '#/components/parameters/IdOrSlug'
+        - { name: date, in: query, schema: { $ref: '#/components/schemas/NepalDate' } }
+        - { name: city, in: query, schema: { type: string } }
+      responses:
+        '200': { $ref: '#/components/responses/Data' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  # ===================================================================== Cinemas
+  /cinemas:
+    get:
+      tags: [Cinemas]
+      summary: Browse cinemas (filters, text search or geo search)
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Limit'
+        - { name: city, in: query, schema: { type: string, example: Kathmandu } }
+        - { name: province, in: query, schema: { type: string, example: Bagmati } }
+        - { name: facilities, in: query, description: 'Comma-separated; cinemas having all', schema: { type: string, example: 'parking,atm' } }
+        - { name: q, in: query, description: Not with near, schema: { type: string } }
+        - { name: near, in: query, description: '"longitude,latitude"; nearest first', schema: { type: string, example: '85.3123,27.7154' } }
+        - { name: radius, in: query, description: km, schema: { type: number, minimum: 0.1, maximum: 200, default: 10 } }
+        - { name: includeInactive, in: query, description: Admins only, schema: { type: boolean } }
+      responses:
+        '200': { $ref: '#/components/responses/Page' }
+        '422': { $ref: '#/components/responses/Validation' }
+    post:
+      tags: [Cinemas]
+      summary: Create a cinema (admin)
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CinemaInput' }
+      responses:
+        '201': { $ref: '#/components/responses/Data' }
+        '422': { $ref: '#/components/responses/Validation' }
+  /cinemas/{id}:
+    get:
+      tags: [Cinemas]
+      summary: A cinema by id or slug, with its active halls
+      parameters: [{ name: id, in: path, required: true, description: A 24-hex id or a slug, schema: { type: string } }]
+      responses:
+        '200': { $ref: '#/components/responses/Data' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [Cinemas]
+      summary: Update a cinema (admin, or its manager except manager/isFeatured)
+      security: [{ bearerAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/CinemaInput'
+                - type: object
+                  properties:
+                    regenerateSlug: { type: boolean }
+      responses:
+        '200': { $ref: '#/components/responses/Data' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      tags: [Cinemas]
+      summary: Soft-delete a cinema (admin; refused with upcoming shows)
+      security: [{ bearerAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  # ===================================================================== Halls
+  /cinemas/{cinemaId}/halls:
+    parameters: [{ $ref: '#/components/parameters/CinemaId' }]
+    get:
+      tags: [Halls]
+      summary: Halls of a cinema (admin or its manager)
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: includeInactive, in: query, schema: { type: boolean } }]
+      responses:
+        '200': { $ref: '#/components/responses/Data' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      tags: [Halls]
+      summary: Create a hall from a generated layout or an explicit seat list
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/HallInput' }
+      responses:
+        '201': { $ref: '#/components/responses/Data' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Validation' }
+  /cinemas/{cinemaId}/halls/{hallId}:
+    parameters: [{ $ref: '#/components/parameters/CinemaId' }, { $ref: '#/components/parameters/HallId' }]
+    get:
+      tags: [Halls]
+      summary: A hall with its seats
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { $ref: '#/components/responses/Data' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [Halls]
+      summary: Update hall metadata
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string }
+                hallNumber: { type: integer }
+                type: { type: string, enum: [2d, 3d, imax, 4dx, standard] }
+                basePrice: { type: number }
+                pricing: { $ref: '#/components/schemas/SeatTypePrices' }
+                features: { type: array, items: { type: string } }
+      responses:
+        '200': { $ref: '#/components/responses/Data' }
+        '409': { $ref: '#/components/responses/Conflict' }
+    delete:
+      tags: [Halls]
+      summary: Soft-delete a hall (refused with upcoming shows)
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /cinemas/{cinemaId}/halls/{hallId}/seats:
+    parameters: [{ $ref: '#/components/parameters/CinemaId' }, { $ref: '#/components/parameters/HallId' }]
+    patch:
+      tags: [Halls]
+      summary: Change seat types, multipliers or active flags (refused while upcoming shows have sold seats)
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [seats]
+              properties:
+                seats:
+                  type: array
+                  items:
+                    type: object
+                    required: [seatLabel]
+                    properties:
+                      seatLabel: { type: string }
+                      type: { $ref: '#/components/schemas/SeatType' }
+                      priceMultiplier: { type: number, minimum: 0.5, maximum: 5 }
+                      isActive: { type: boolean }
+      responses:
+        '200': { $ref: '#/components/responses/Data' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Validation' }
+  /cinemas/{cinemaId}/halls/{hallId}/maintenance:
+    parameters: [{ $ref: '#/components/parameters/CinemaId' }, { $ref: '#/components/parameters/HallId' }]
+    patch:
+      tags: [Halls]
+      summary: Put a hall under maintenance or back in service
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [isMaintenance]
+              properties:
+                isMaintenance: { type: boolean }
+      responses:
+        '200': { $ref: '#/components/responses/Data' }
+  /cinemas/{cinemaId}/halls/{hallId}/layout:
+    parameters: [{ $ref: '#/components/parameters/CinemaId' }, { $ref: '#/components/parameters/HallId' }]
+    get:
+      tags: [Halls]
+      summary: Seat grid for rendering (rows × columns, null for gaps)
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { $ref: '#/components/responses/Data' }
+
+  # ===================================================================== Shows
+  /shows:
+    get:
+      tags: [Shows]
+      summary: Upcoming shows on sale, soonest first
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Limit'
+        - { name: movie, in: query, schema: { $ref: '#/components/schemas/ObjectId' } }
+        - { name: cinema, in: query, schema: { $ref: '#/components/schemas/ObjectId' } }
+        - { name: city, in: query, schema: { type: string } }
+        - { name: date, in: query, schema: { $ref: '#/components/schemas/NepalDate' } }
+        - { name: showType, in: query, schema: { type: string, enum: [2d, 3d, imax, 4dx] } }
+        - { name: language, in: query, schema: { type: string } }
+        - { name: includeSoldOut, in: query, schema: { type: boolean } }
+      responses:
+        '200': { $ref: '#/components/responses/Page' }
+        '422': { $ref: '#/components/responses/Validation' }
+    post:
+      tags: [Shows]
+      summary: Schedule a show (admin or the cinema's manager)
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/ShowInput'
+                - type: object
+                  required: [startTime]
+                  properties:
+                    startTime: { type: string, format: date-time }
+      responses:
+        '201': { $ref: '#/components/responses/Data' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Validation' }
+  /shows/bulk:
+    post:
+      tags: [Shows]
+      summary: Schedule many start times for one movie and hall (all or nothing)
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/ShowInput'
+                - type: object
+                  required: [startTimes]
+                  properties:
+                    startTimes: { type: array, minItems: 1, maxItems: 100, items: { type: string, format: date-time } }
+      responses:
+        '201': { $ref: '#/components/responses/Data' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /shows/{id}:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    get:
+      tags: [Shows]
+      summary: A show
+      responses:
+        '200': { $ref: '#/components/responses/Data' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [Shows]
+      summary: Change time, prices, language, or pause/resume sales (time/price refused once seats are sold)
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                startTime: { type: string, format: date-time }
+                basePrice: { type: number }
+                pricing: { $ref: '#/components/schemas/SeatTypePrices' }
+                language: { type: string }
+                subtitles: { type: array, items: { type: string } }
+                isPremiere: { type: boolean }
+                status: { type: string, enum: [scheduled, open_for_booking] }
+      responses:
+        '200': { $ref: '#/components/responses/Data' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /shows/{id}/seats:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    get:
+      tags: [Shows]
+      summary: Seat map (types, prices, statuses; your own locks flagged when logged in)
+      security: [{}, { bearerAuth: [] }]
+      responses:
+        '200': { $ref: '#/components/responses/Data' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /shows/{id}/cancel:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    patch:
+      tags: [Shows]
+      summary: Cancel a show; its bookings are cancelled and refunded in full
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reason: { type: string, maxLength: 500 }
+      responses:
+        '200': { $ref: '#/components/responses/Data' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  # ===================================================================== Bookings
+  /bookings/lock-seats:
+    post:
+      tags: [Bookings]
+      summary: Hold seats (all or nothing; re-locking your seats extends the hold)
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SeatSelection' }
+      responses:
+        '200': { $ref: '#/components/responses/Data' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Validation' }
+    delete:
+      tags: [Bookings]
+      summary: Release your holds on a show (and expire your pending booking)
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [showId]
+              properties:
+                showId: { $ref: '#/components/schemas/ObjectId' }
+                seatLabels: { type: array, items: { type: string } }
+      responses:
+        '200': { $ref: '#/components/responses/Data' }
+  /bookings:
+    post:
+      tags: [Bookings]
+      summary: Create a pending booking for seats you hold (idempotent)
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SeatSelection' }
+      responses:
+        '200': { description: Your existing pending booking }
+        '201': { $ref: '#/components/responses/Data' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /bookings/me:
+    get:
+      tags: [Bookings]
+      summary: Your bookings
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: scope, in: query, schema: { type: string, enum: [upcoming, past, all], default: all } }
+        - { name: status, in: query, schema: { type: string } }
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200': { $ref: '#/components/responses/Page' }
+  /bookings/check-in:
+    post:
+      tags: [Bookings]
+      summary: Check a ticket in at the cinema (admin or the cinema's manager)
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token]
+              properties:
+                token: { type: string, description: The ticket QR code content }
+      responses:
+        '200': { $ref: '#/components/responses/Data' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /bookings/{id}:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    get:
+      tags: [Bookings]
+      summary: A booking (owner, admin, or the cinema's manager)
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { $ref: '#/components/responses/Data' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /bookings/{id}/ticket:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    get:
+      tags: [Bookings]
+      summary: Ticket with a signed QR code (owner, confirmed bookings)
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { $ref: '#/components/responses/Data' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /bookings/{id}/cancel:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    patch:
+      tags: [Bookings]
+      summary: Cancel your confirmed booking (refund by the policy table)
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reason: { type: string, maxLength: 500 }
+      responses:
+        '200': { $ref: '#/components/responses/Data' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  # ===================================================================== Payments
+  /payments/methods:
+    get:
+      tags: [Payments]
+      summary: Configured payment methods
+      responses:
+        '200': { $ref: '#/components/responses/Data' }
+  /payments/initiate:
+    post:
+      tags: [Payments]
+      summary: Start paying for your pending booking
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [bookingId, method]
+              properties:
+                bookingId: { $ref: '#/components/schemas/ObjectId' }
+                method: { type: string, enum: [esewa, khalti, mock] }
+      responses:
+        '201': { $ref: '#/components/responses/Data' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Validation' }
+        '502': { $ref: '#/components/responses/BadGateway' }
+  /payments/esewa/callback:
+    get:
+      tags: [Payments]
+      summary: eSewa redirect (verified server-to-server, then 302 to the client)
+      parameters:
+        - { name: data, in: query, schema: { type: string }, description: Signed base64 payload (success) }
+        - { name: transactionId, in: query, schema: { type: string }, description: Our id (failure redirect) }
+      responses:
+        '302': { description: Redirect to <CLIENT_URL>/payment/result }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /payments/khalti/callback:
+    get:
+      tags: [Payments]
+      summary: Khalti redirect (verified with lookup, then 302 to the client)
+      parameters:
+        - { name: pidx, in: query, schema: { type: string } }
+        - { name: purchase_order_id, in: query, schema: { type: string } }
+      responses:
+        '302': { description: Redirect to <CLIENT_URL>/payment/result }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /payments/verify:
+    post:
+      tags: [Payments]
+      summary: Settle a payment with the gateway (owner or admin)
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [transactionId]
+              properties:
+                transactionId: { type: string, example: TXN-20261201-4K9QX2M7PA }
+                mockStatus: { type: string, enum: [success, pending, failed, cancelled] }
+      responses:
+        '200': { $ref: '#/components/responses/Data' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /payments/me:
+    get:
+      tags: [Payments]
+      summary: Your payments
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: status, in: query, schema: { type: string } }
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200': { $ref: '#/components/responses/Page' }
+  /payments/{id}:
+    get:
+      tags: [Payments]
+      summary: A payment (owner or admin)
+      security: [{ bearerAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { $ref: '#/components/responses/Data' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  parameters:
+    From: { name: from, in: query, description: 'Nepal date, inclusive (default 30 days ago)', schema: { $ref: '#/components/schemas/NepalDate' } }
+    To: { name: to, in: query, description: 'Nepal date, inclusive (default today)', schema: { $ref: '#/components/schemas/NepalDate' } }
+    GroupBy: { name: groupBy, in: query, schema: { type: string, enum: [day, movie, cinema], default: day } }
+    Format: { name: format, in: query, description: csv also via Accept text/csv, schema: { type: string, enum: [json, csv] } }
+    Id:
+      name: id
+      in: path
+      required: true
+      schema: { $ref: '#/components/schemas/ObjectId' }
+    IdOrSlug:
+      name: idOrSlug
+      in: path
+      required: true
+      description: A 24-hex id or a slug (where the operation accepts slugs)
+      schema: { type: string }
+    CinemaId:
+      name: cinemaId
+      in: path
+      required: true
+      schema: { $ref: '#/components/schemas/ObjectId' }
+    HallId:
+      name: hallId
+      in: path
+      required: true
+      schema: { $ref: '#/components/schemas/ObjectId' }
+    LinkToken:
+      name: token
+      in: path
+      required: true
+      schema: { type: string, pattern: '^[A-Za-z0-9_-]{20,128}$' }
+    Page:
+      name: page
+      in: query
+      schema: { type: integer, minimum: 1, default: 1 }
+    Limit:
+      name: limit
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 100 }
+
+  schemas:
+    ObjectId: { type: string, pattern: '^[0-9a-fA-F]{24}$', example: 6650f1c2a1b2c3d4e5f60718 }
+    NepalDate: { type: string, pattern: '^\d{4}-\d{2}-\d{2}$', example: '2026-12-03' }
+    NepaliPhone: { type: string, pattern: '^(98|97)\d{8}$', example: '9841234567' }
+    Password: { type: string, minLength: 8, description: 'At least one uppercase letter, one lowercase letter and one digit' }
+    Role: { type: string, enum: [customer, admin, cinema_manager] }
+    SeatType: { type: string, enum: [regular, premium, vip, couple, wheelchair] }
+    SeatTypePrices:
+      type: object
+      properties:
+        regular: { type: number }
+        premium: { type: number }
+        vip: { type: number }
+        couple: { type: number }
+        wheelchair: { type: number }
+    Success:
+      type: object
+      properties:
+        success: { type: boolean, example: true }
+        message: { type: string }
+        data: {}
+    Error:
+      type: object
+      properties:
+        success: { type: boolean, example: false }
+        message: { type: string }
+        errors:
+          type: array
+          items:
+            type: object
+            properties:
+              field: { type: string }
+              message: { type: string }
+              seatLabel: { type: string }
+        requestId: { type: string }
+    Pagination:
+      type: object
+      properties:
+        page: { type: integer }
+        limit: { type: integer }
+        total: { type: integer }
+        totalPages: { type: integer }
+        hasNextPage: { type: boolean }
+        hasPrevPage: { type: boolean }
+    Tokens:
+      type: object
+      properties:
+        accessToken: { type: string }
+        refreshToken: { type: string }
+    User:
+      type: object
+      properties:
+        _id: { $ref: '#/components/schemas/ObjectId' }
+        firstName: { type: string }
+        lastName: { type: string }
+        fullName: { type: string }
+        email: { type: string }
+        phone: { type: string }
+        role: { $ref: '#/components/schemas/Role' }
+        isActive: { type: boolean }
+        isEmailVerified: { type: boolean }
+        preferredLanguage: { type: string }
+    MovieInput:
+      type: object
+      properties:
+        title: { type: string, maxLength: 200 }
+        titleNepali: { type: string }
+        description: { type: string, maxLength: 2000 }
+        duration: { type: integer, minimum: 1, maximum: 600 }
+        releaseDate: { type: string, format: date }
+        language: { type: string, enum: [Nepali, Hindi, English, Newari, Maithili, Other] }
+        genre: { type: array, items: { type: string } }
+        rating: { type: string, enum: [U, U/A, A, S] }
+        director: { type: string }
+        poster: { type: string, format: uri }
+        trailer: { type: string, format: uri }
+        isFeatured: { type: boolean }
+        status: { type: string, enum: [coming_soon, now_showing], description: Create only }
+        endDate: { type: string, format: date }
+    CinemaInput:
+      type: object
+      properties:
+        name: { type: string }
+        location:
+          type: object
+          properties:
+            address: { type: string }
+            city: { type: string }
+            province: { type: string }
+            landmark: { type: string }
+            coordinates: { type: array, items: { type: number }, minItems: 2, maxItems: 2, description: '[longitude, latitude]' }
+        contact:
+          type: object
+          properties:
+            phone: { type: string }
+            email: { type: string }
+            website: { type: string }
+        facilities: { type: array, items: { type: string } }
+        manager: { $ref: '#/components/schemas/ObjectId' }
+        isFeatured: { type: boolean }
+    HallInput:
+      type: object
+      required: [name, hallNumber, basePrice]
+      properties:
+        name: { type: string }
+        hallNumber: { type: integer }
+        type: { type: string, enum: [2d, 3d, imax, 4dx, standard] }
+        basePrice: { type: number }
+        pricing: { $ref: '#/components/schemas/SeatTypePrices' }
+        features: { type: array, items: { type: string } }
+        layout:
+          type: object
+          description: Exactly one of layout or seats
+          properties:
+            rows: { type: integer, minimum: 1, maximum: 26 }
+            columns: { type: integer, minimum: 1, maximum: 50 }
+            seatType: { $ref: '#/components/schemas/SeatType' }
+            rowTypes: { type: object, additionalProperties: { $ref: '#/components/schemas/SeatType' } }
+            typeMultipliers: { type: object, additionalProperties: { type: number } }
+            aisles: { type: array, items: { type: string } }
+        seats:
+          type: array
+          items:
+            type: object
+            required: [row, number]
+            properties:
+              row: { type: string }
+              number: { type: integer }
+              seatLabel: { type: string }
+              type: { $ref: '#/components/schemas/SeatType' }
+              isActive: { type: boolean }
+              priceMultiplier: { type: number }
+    ShowInput:
+      type: object
+      required: [movie, hall, showType]
+      properties:
+        movie: { $ref: '#/components/schemas/ObjectId' }
+        hall: { $ref: '#/components/schemas/ObjectId' }
+        showType: { type: string, enum: [2d, 3d, imax, 4dx] }
+        language: { type: string }
+        subtitles: { type: array, items: { type: string } }
+        basePrice: { type: number }
+        pricing: { $ref: '#/components/schemas/SeatTypePrices' }
+        status: { type: string, enum: [scheduled, open_for_booking] }
+        isPremiere: { type: boolean }
+    SeatSelection:
+      type: object
+      required: [showId, seatLabels]
+      properties:
+        showId: { $ref: '#/components/schemas/ObjectId' }
+        seatLabels: { type: array, minItems: 1, items: { type: string, example: A1 } }
+
+  responses:
+    Ok:
+      description: Done
+      content: { application/json: { schema: { $ref: '#/components/schemas/Success' } } }
+    Data:
+      description: Success; see the module docs for the `data` shape
+      content: { application/json: { schema: { $ref: '#/components/schemas/Success' } } }
+    Page:
+      description: A page of results
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Success'
+              - type: object
+                properties:
+                  data: { type: array, items: {} }
+                  pagination: { $ref: '#/components/schemas/Pagination' }
+    Session:
+      description: Logged in
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Success'
+              - type: object
+                properties:
+                  data:
+                    allOf:
+                      - $ref: '#/components/schemas/Tokens'
+                      - type: object
+                        properties:
+                          user: { $ref: '#/components/schemas/User' }
+    UserResponse:
+      description: A user
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Success'
+              - type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      user: { $ref: '#/components/schemas/User' }
+    SalesReport:
+      description: Sales report rows and totals (JSON), or a CSV file
+      content:
+        application/json: { schema: { $ref: '#/components/schemas/Success' } }
+        text/csv: { schema: { type: string } }
+    Ready:
+      description: Ready
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              status: { type: string, example: ready }
+              checks: { type: object, properties: { mongo: { type: string, example: up } } }
+    NotReady:
+      description: A dependency is down
+    BadRequest:
+      description: Bad request
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    Unauthorized:
+      description: Not logged in, or invalid/expired credentials
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    Forbidden:
+      description: The role is not allowed
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    NotFound:
+      description: Not found
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    Conflict:
+      description: Conflicts with the current state
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    Validation:
+      description: Validation failed (see errors)
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    TooManyRequests:
+      description: Rate limit exceeded
+    BadGateway:
+      description: The payment gateway failed
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }

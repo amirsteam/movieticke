@@ -16,7 +16,7 @@ describe('error responses over HTTP', () => {
     const res = await request(app).get('/api/v1/nope');
 
     expectError(res, 404);
-    expect(Object.keys(res.body).sort()).toEqual(['message', 'success']);
+    expect(Object.keys(res.body).sort()).toEqual(['message', 'requestId', 'success']);
   });
 
   test('422 with per-field errors for a Joi failure', async () => {

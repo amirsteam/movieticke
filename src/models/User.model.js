@@ -1,6 +1,7 @@
 const mongoose = require('mongoose');
 const softDelete = require('./plugins/softDelete');
 const bcrypt = require('bcryptjs');
+const config = require('../config');
 
 /**
  * User Schema
@@ -186,8 +187,8 @@ userSchema.pre('save', async function (next) {
   // Only hash if password is modified
   if (!this.isModified('password')) return next();
 
-  // Hash password with cost of 12
-  this.password = await bcrypt.hash(this.password, 12);
+  // Hash password with the configured bcrypt cost (BCRYPT_ROUNDS, default 12)
+  this.password = await bcrypt.hash(this.password, config.security.bcryptRounds);
 
   // Set password changed timestamp
   if (!this.isNew) {

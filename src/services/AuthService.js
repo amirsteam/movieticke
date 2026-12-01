@@ -11,6 +11,7 @@ const {
   BadRequestError,
 } = require('../utils/errors');
 const config = require('../config');
+const logger = require('../utils/logger');
 
 const HOUR = 60 * 60 * 1000;
 const MINUTE = 60 * 1000;
@@ -18,7 +19,7 @@ const MINUTE = 60 * 1000;
 /** Run a mail send without letting a mail failure break (or slow down) the request. */
 const sendInBackground = (promise, what) => {
   promise.catch((error) => {
-    console.error(`Failed to send ${what} email:`, error.message);
+    logger.error({ err: error, email: what }, 'failed to send email');
   });
 };
 

@@ -25,7 +25,7 @@ This plan takes the repo from its current state (scaffold, 7 models, auth module
 | 8 | Background jobs | 6, 7 | ☑ |
 | 9 | Cancellation, refunds, check-in, tickets | 7 | ☑ |
 | 10 | Admin and cinema-manager reporting | 3–9 | ☑ |
-| 11 | Production readiness | all | ☐ |
+| 11 | Production readiness | all | ☑ |
 
 Milestones 1 and 2 can run in parallel, and so can 3 and 4.
 
@@ -463,6 +463,8 @@ Seed a deterministic dataset in tests and assert the exact totals, CSV output, d
 7. Update `README.md`, `docs/PROJECT_STATUS.md` and `CLAUDE.md` to the final state.
 
 **Done when:** `docker compose up` gives a working seeded API, `/api-docs` covers every endpoint, CI runs lint, test and audit, and the load test shows no double-booked seats.
+
+**Done (notes):** Docker was not available on the development machine, so the compose stack is verified by the new CI `docker` job (compose up --wait, health, docs, seeded shows, login); the production start path, seed script and health checks were verified locally. Instead of the unmaintained `express-mongo-sanitize`, `middlewares/rejectOperators.js` rejects `$`/dotted keys (on top of the `'simple'` query parser and Joi). `openapi.test.js` checks the spec against the registered routes in both directions and validates it. The load test (`scripts/loadtest-seat-lock.js`, results in `docs/LOAD_TEST.md`) found no double booking under 200-user contention; its CPU profile shows each lock request hydrating the whole show, with a recommended lean read path. `BCRYPT_ROUNDS` is now actually used. Body limit lowered from 10 MB to 1 MB (no uploads).
 
 #### Prompt
 

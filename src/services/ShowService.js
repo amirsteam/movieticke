@@ -6,6 +6,7 @@ const CinemaRepository = require('../repositories/CinemaRepository');
 const AuditService = require('./AuditService');
 const Show = require('../models/Show.model');
 const config = require('../config');
+const logger = require('../utils/logger');
 const {
   addMinutes,
   calendarDateFromString,
@@ -321,7 +322,7 @@ class ShowService {
       if (result) {
         cancelled += 1;
         MailService.sendBookingCancelled(result, { showCancelled: true }).catch((error) => {
-          console.error('Failed to send show cancellation email:', error.message);
+          logger.error({ err: error, bookingId: result._id }, 'failed to send show cancellation email');
         });
       }
     }
@@ -333,9 +334,7 @@ class ShowService {
       if (result && result.status === 'expired') expired += 1;
     }
 
-    if (config.env !== 'test') {
-      console.info(`[show.cancelled] show=${show._id} bookingsCancelled=${cancelled} pendingExpired=${expired}`);
-    }
+    logger.info({ showId: show._id, bookingsCancelled: cancelled, pendingExpired: expired }, 'show cancellation cascade done');
     return { cancelled, expired };
   }
 

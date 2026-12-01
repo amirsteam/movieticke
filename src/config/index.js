@@ -20,6 +20,18 @@ function parseRefundPolicy(text) {
   return rules.sort((a, b) => b.hours - a.hours);
 }
 
+const corsOrigins = (process.env.CORS_ORIGIN || '*')
+  .split(',')
+  .map((origin) => origin.trim())
+  .filter(Boolean);
+
+function parseTrustProxy(value) {
+  if (value === undefined || value === '' || value === 'false') return false;
+  if (value === 'true') return true;
+  if (/^\d+$/.test(value)) return Number(value);
+  return value; // e.g. "loopback, 10.0.0.0/8"
+}
+
 const requiredEnvVars = [
   'NODE_ENV',
   'PORT',
@@ -49,6 +61,10 @@ const validateEnv = () => {
 
   if ([process.env.JWT_SECRET, process.env.JWT_REFRESH_SECRET].includes(process.env.TICKET_SECRET)) {
     throw new Error('TICKET_SECRET must be different from the JWT secrets');
+  }
+
+  if (process.env.CORS_CREDENTIALS === 'true' && corsOrigins.includes('*')) {
+    throw new Error('CORS_CREDENTIALS=true requires CORS_ORIGIN to list explicit origins, not *');
   }
 
   if (process.env.MAIL_TRANSPORT === 'smtp' && !process.env.SMTP_HOST) {
@@ -152,9 +168,22 @@ const config = {
   },
 
   // CORS
+  // CORS_ORIGIN: comma-separated origins, or * (any origin, no credentials).
+  // CORS_CREDENTIALS=true (cookies/Authorization from browsers) needs an explicit list.
   cors: {
-    origin: process.env.CORS_ORIGIN || '*',
-    credentials: true,
+    origin: corsOrigins.includes('*') ? '*' : corsOrigins,
+    credentials: process.env.CORS_CREDENTIALS === 'true',
+  },
+
+  // Express "trust proxy": set when running behind a load balancer/reverse proxy so
+  // req.ip (rate limits, audit log) is the client's address. false | true | hop count | names
+  trustProxy: parseTrustProxy(process.env.TRUST_PROXY),
+
+  // Swagger UI at /api-docs (default: everywhere except production)
+  apiDocs: {
+    enabled: process.env.API_DOCS_ENABLED
+      ? process.env.API_DOCS_ENABLED === 'true'
+      : process.env.NODE_ENV !== 'production',
   },
 
   // Rate Limiting
@@ -164,9 +193,10 @@ const config = {
   },
 
   // Logging
+  // pino log level: fatal, error, warn, info, debug, trace or silent (default silent in tests)
   logging: {
-    level: process.env.LOG_LEVEL || 'info',
-    format: process.env.LOG_FORMAT || 'combined',
+    level: process.env.LOG_LEVEL || (process.env.NODE_ENV === 'test' ? 'silent' : 'info'),
+    pretty: process.env.NODE_ENV === 'development' && process.env.LOG_PRETTY !== 'false',
   },
 
   // Security

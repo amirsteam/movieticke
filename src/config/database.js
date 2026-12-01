@@ -1,5 +1,6 @@
 const mongoose = require('mongoose');
 const config = require('./index');
+const logger = require('../utils/logger');
 
 /**
  * MongoDB connection handler with retry logic
@@ -28,15 +29,14 @@ class Database {
       await mongoose.connect(config.database.uri, options);
       this.connection = mongoose.connection;
 
-      console.log('✅ MongoDB connected successfully');
-      console.log(`📊 Database: ${this.connection.name}`);
+      logger.info({ database: this.connection.name }, 'MongoDB connected');
 
       this.setupEventHandlers();
     } catch (error) {
-      console.error('❌ MongoDB connection error:', error.message);
+      logger.error({ reason: error.message }, 'MongoDB connection failed');
 
       if (retries > 0) {
-        console.log(`🔄 Retrying connection... (${retries} attempts left)`);
+        logger.warn({ retriesLeft: retries }, 'retrying MongoDB connection in 5s');
         await new Promise(resolve => setTimeout(resolve, 5000));
         return this.connect(retries - 1);
       }
@@ -50,15 +50,15 @@ class Database {
    */
   setupEventHandlers() {
     this.connection.on('connected', () => {
-      console.log('Mongoose connected to MongoDB');
+      logger.info('MongoDB reconnected');
     });
 
     this.connection.on('error', (err) => {
-      console.error('Mongoose connection error:', err);
+      logger.error({ err }, 'MongoDB connection error');
     });
 
     this.connection.on('disconnected', () => {
-      console.warn('⚠️  Mongoose disconnected from MongoDB');
+      logger.warn('MongoDB disconnected');
     });
 
     // Graceful shutdown (SIGINT/SIGTERM) is owned by server.js.
@@ -71,7 +71,7 @@ class Database {
   async disconnect() {
     if (this.connection) {
       await mongoose.connection.close();
-      console.log('MongoDB connection closed through app termination');
+      logger.info('MongoDB connection closed');
     }
   }
 

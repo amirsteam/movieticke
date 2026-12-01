@@ -5,6 +5,7 @@ const Show = require('../models/Show.model');
 const Movie = require('../models/Movie.model');
 const BookingService = require('./BookingService');
 const MailService = require('./MailService');
+const logger = require('../utils/logger');
 const { getGateway, gatewayFor, gateways } = require('./payments');
 const { toPaisa } = require('./payments/PaymentGateway');
 const {
@@ -225,7 +226,7 @@ class PaymentService {
     const result = await this.result(payment._id, outcome);
     if (outcome === 'confirmed' && result.booking) {
       MailService.sendBookingConfirmed(result.booking).catch((error) => {
-        console.error('Failed to send booking confirmation email:', error.message);
+        logger.error({ err: error, bookingId: result.booking._id }, 'failed to send booking confirmation email');
       });
     }
     return result;

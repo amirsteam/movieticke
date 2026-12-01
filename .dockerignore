@@ -1,0 +1,12 @@
+node_modules
+coverage
+.git
+.github
+.env
+.env.*
+!.env.example
+tests
+*.log
+.vscode
+.idea
+docs/*.md

@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Backend API for a Nepali cinema ticket booking system (Express + Mongoose, CommonJS JavaScript, Node >= 24; `.nvmrc` pins 26, the current LTS). Backend only; there is no frontend in this repo. Domain details that matter: NPR currency, Nepali phone format `(98|97)XXXXXXXX`, bilingual `en`/`ne` fields, eSewa/Khalti payment gateways, Nepal Film Censor Board ratings.
 
-The implementation roadmap, with one ready-to-run prompt per milestone, is in [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md). Check it before starting feature work, and tick off milestones there when they are done.
+The implementation roadmap is [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md); all milestones (0–11) are done, and each has a "notes for later milestones" paragraph with decisions and follow-ups. Current state and known limitations: [docs/PROJECT_STATUS.md](docs/PROJECT_STATUS.md).
 
 ## Commands
 
@@ -24,11 +24,14 @@ npm run test:coverage    # report in coverage/
 npm run lint             # ESLint 8, config in .eslintrc.json
 npm run lint:fix
 npm run db:sync-indexes  # make a real DB's indexes match the schemas; DROPS undeclared ones. Run after index changes
+npm run seed             # demo data (admin@cinema.local etc., password Password123); -- --reset to start over
+npm run loadtest:seats   # seat-lock race over HTTP + DB checks; --report docs/LOAD_TEST.md rewrites the report
+docker compose up --build   # MongoDB replica set + seed + API on :5000 (Docker not needed for tests)
 ```
 
-There is no build step; the app is plain CommonJS and runs from `src/`. CI (`.github/workflows/ci.yml`) runs `npm ci`, lint and test on Node 24 and 26 (the supported LTS lines).
+There is no build step; the app is plain CommonJS and runs from `src/`. CI (`.github/workflows/ci.yml`) runs `npm ci`, lint, `npm audit --omit=dev --audit-level=high` and test on Node 24 and 26, then a job that runs `docker compose up --wait` and smoke-tests the seeded API.
 
-Smoke check once running: `GET /health` and `GET /api/v1`. API docs per module: [docs/AUTH_API.md](docs/AUTH_API.md) (auth, admin, error shape, tokens, rate limits, mail config) , [docs/MOVIES_API.md](docs/MOVIES_API.md), [docs/CINEMAS_API.md](docs/CINEMAS_API.md), [docs/SHOWS_API.md](docs/SHOWS_API.md), [docs/BOOKINGS_API.md](docs/BOOKINGS_API.md), [docs/PAYMENTS_API.md](docs/PAYMENTS_API.md) and [docs/ADMIN_API.md](docs/ADMIN_API.md) (dashboards, sales reports, door lists, lookup).
+Smoke check once running: `GET /health/ready` and `GET /api/v1`; Swagger UI at `/api-docs` (not in production). The OpenAPI spec is `docs/openapi.yaml`: **add every new route to it** (`tests/integration/openapi.test.js` fails on undocumented or stale routes and validates the document). API docs per module: [docs/AUTH_API.md](docs/AUTH_API.md) (auth, admin, error shape, tokens, rate limits, mail config) , [docs/MOVIES_API.md](docs/MOVIES_API.md), [docs/CINEMAS_API.md](docs/CINEMAS_API.md), [docs/SHOWS_API.md](docs/SHOWS_API.md), [docs/BOOKINGS_API.md](docs/BOOKINGS_API.md), [docs/PAYMENTS_API.md](docs/PAYMENTS_API.md) and [docs/ADMIN_API.md](docs/ADMIN_API.md) (dashboards, sales reports, door lists, lookup).
 
 ### Tests
 
@@ -37,6 +40,7 @@ Smoke check once running: `GET /health` and `GET /api/v1`. API docs per module: 
 - `tests/helpers`: `createUser({ role, password, ...fields })` inserts a user directly (low-cost bcrypt hash, skips the save hook; password defaults to `DEFAULT_PASSWORD`), `authHeader(user)` signs a real access token, `registerPayload()`, `expectError(res, status)` (asserts status and the `{ success: false, message }` body), `mail` (`clear()`, `sentTo(email)`, `linkToken(email, 'verify-email'|'reset-password')`, reading MailService's in-memory test outbox), and `createShow({ seatCount, seatLabels, ...fields })` (an open show with seats A1..An and random movie/cinema/hall ids), `createMovie(fields)` (an active Nepali drama, now showing), `createCinema({ coordinates: [lng, lat], location, ...fields })` and `createHall(cinemaId, { rows, columns, layoutOptions, ...fields })`.
 - Known bugs can be pinned with `test.failing` tests that describe the correct behaviour, with a comment naming the milestone that fixes them. When a fix lands, Jest reports that test as failing; change it to a plain `test`. None are open after Milestone 2.
 - Rate limiters are skipped under `NODE_ENV=test`.
+- `tests/unit/` has pure tests (time, pricing, gateways with `global.fetch` mocked); `tests/integration/` everything else. `tests/helpers/routes.js` lists the app's registered routes.
 - Model tests live in `tests/integration/models/`. `indexes.test.js` fails if an index key pattern is declared twice or `syncIndexes()` errors, and `tests/setup/db.js` fails a test file whose index build errors.
 
 ## Architecture
@@ -56,13 +60,16 @@ models/<Name>.model.js         → Mongoose schema with statics/methods/hooks; a
 
 Cross-cutting pieces:
 
-- **Errors**: throw the `AppError` subclasses from `utils/errors.js` (`NotFoundError`, `ConflictError`, `ValidationError`, ...). `middlewares/errorHandler.js` maps Mongoose `CastError` (400) / `ValidationError` (422 with `errors`) / duplicate key (409), JWT errors (401) and http-errors with a 4xx status such as body-parser's malformed JSON (400) or 413 to operational errors; anything else is a generic 500 (development shows the real message). The body is `{ success: false, message, errors? }` in every env; development adds `stack`.
+- **Errors**: throw the `AppError` subclasses from `utils/errors.js` (`NotFoundError`, `ConflictError`, `ValidationError`, ...). `middlewares/errorHandler.js` maps Mongoose `CastError` (400) / `ValidationError` (422 with `errors`) / duplicate key (409), JWT errors (401) and http-errors with a 4xx status such as body-parser's malformed JSON (400) or 413 to operational errors; anything else is a generic 500 (development shows the real message). The body is `{ success: false, message, errors?, requestId }` in every env; development adds `stack`.
 - **Responses**: success bodies are `{ success, message, data }` (`sendSuccess`, `sendCreated`); lists use `sendPaginatedResponse`, which gives `{ success, message, data: [...], pagination }`.
 - **Validation**: `validate()` runs with `stripUnknown: true` and replaces `req[property]` with the sanitized value, so fields missing from the Joi schema never reach the service. Public registration only allows `role: 'customer'` this way. Validate ids with `validateObjectId()`, or `validateObjectIds('cinemaId', 'hallId')` on routes with several params (`validate()` replaces `req.params`, so a schema naming one param strips the others), and every query param (with bounds) too. The app uses Express's `'simple'` query parser, so `?a[$ne]=x` can never become a query operator; don't switch it back to `'extended'`.
 - **Auth**: `middlewares/auth.js` provides `protect` (Bearer access token → `req.user`, rejects refresh tokens, inactive/locked users and tokens issued before a password change), `restrictTo(...roles)`, `optionalAuth`, `isOwnerOrAdmin`, `canManageCinema` (a `cinema_manager` may only manage a cinema whose `manager` is them; reads `req.params.cinemaId` or `req.params.id`, so validate the id first), `authRateLimit` (failed attempts) and `emailRateLimit`. Roles: `customer`, `admin`, `cinema_manager`. Tokens (`utils/jwt.js`): access and refresh use different secrets and carry `type` and a unique `jti`; use `verifyAccessToken`/`verifyRefreshToken`, never `jwt.verify` directly. Sessions are `User.refreshTokens[]` entries holding only the SHA-256 `tokenHash` (select: false, stripped from JSON), capped per user and rotated atomically through `UserRepository.addSession/rotateSession`. One-time links (email verification, password reset) store only a hash plus expiry on the user. Email goes through `services/MailService.js`.
 - **Audit log**: privileged actions call `AuditService.record(context, action, target, changes)` after succeeding, where `context = { actor: req.user, ip, userAgent }`. Add new actions to `AuditLog.AUDIT_ACTIONS`.
-- **Config**: read env only through `src/config/index.js`. It validates required vars on load unless `NODE_ENV=test`.
-- **App vs server**: `app.js` exports `createApp()` with no DB or listen side effects (use it with supertest). It requires `models/index.js` so every model is registered before any `populate()`. `server.js` connects Mongo, then listens and owns graceful shutdown (SIGINT/SIGTERM).
+- **Config**: read env only through `src/config/index.js` (every variable is documented in `.env.example`). It validates required vars and secret/CORS combinations on load unless `NODE_ENV=test`.
+- **Logging**: use `utils/logger.js` (pino) or `req.log`, never `console.*` in `src/` (scripts may print). `middlewares/requestLogger.js` (pino-http) gives every request an id (`X-Request-Id`, also `requestId` on error bodies). Add any new secret-bearing field name to `REDACT` in the logger. Logging is silent in tests.
+- **Request hardening** (`app.js`): `'simple'` query parser, `middlewares/rejectOperators.js` (400 for `$`-prefixed or dotted keys in body/query/params), helmet, CORS from config (credentials need explicit origins), `trust proxy` from `TRUST_PROXY`, 1 MB body limit, global rate limit on `/api`.
+- **Health**: `/health/live` (process) and `/health/ready` (Mongo ping, 503 when down), outside `/api` and its rate limit.
+- **App vs server**: `app.js` exports `createApp()` with no DB or listen side effects (use it with supertest). It requires `models/index.js` so every model is registered before any `populate()`. `server.js` connects Mongo, then listens, starts jobs when `JOBS_ENABLED=true`, and owns graceful shutdown (SIGINT/SIGTERM: stop accepting, wait for jobs, close Mongo). The production image is the `Dockerfile` (non-root, tini, healthcheck).
 
 ### Model behaviour that is easy to trip over
 
@@ -88,8 +95,8 @@ Cross-cutting pieces:
 - **Geo search**: Cinema has one 2dsphere index on `location.coordinates` (GeoJSON Point, optional). Use `CinemaRepository.findNear` (`$geoNear` aggregation, soft-delete filter applied by hand), not `$near`, when results must be paginated.
 - **Hall** computes `capacity` (active seats) and missing seat labels in `pre('validate')`; seat labels must be unique. Halls under maintenance are hidden by the soft-delete plugin, so management reads pass `includeInactive`.
 
-The design rationale and the full flows are in [docs/DATABASE_DESIGN.md](docs/DATABASE_DESIGN.md), [docs/BOOKING_FLOW.md](docs/BOOKING_FLOW.md) (planned booking/payment endpoints and state transitions) and [docs/SCHEMA_QUICK_REFERENCE.md](docs/SCHEMA_QUICK_REFERENCE.md). [docs/PROJECT_STATUS.md](docs/PROJECT_STATUS.md) overstates what is finished; trust the code and the implementation plan over it.
+The design rationale and the full flows are in [docs/DATABASE_DESIGN.md](docs/DATABASE_DESIGN.md), [docs/BOOKING_FLOW.md](docs/BOOKING_FLOW.md) (planned booking/payment endpoints and state transitions) and [docs/SCHEMA_QUICK_REFERENCE.md](docs/SCHEMA_QUICK_REFERENCE.md). [docs/PROJECT_STATUS.md](docs/PROJECT_STATUS.md) is the current status. Load test results and the lock-path profile are in [docs/LOAD_TEST.md](docs/LOAD_TEST.md).
 
-## Known defects
+## Known defects and limitations
 
-The model defects (Milestone 1: seat locking, generated IDs, the booking TTL, duplicate indexes, email regex, Booking virtuals, Cinema coordinates) are fixed and covered by `tests/integration/models/`. A database created before Milestone 1 still has the booking TTL index until `npm run db:sync-indexes` runs. The auth and admin defects (Milestone 2) are fixed and covered by `tests/integration/auth.test.js`, `auth-email.test.js`, `admin.test.js` and `errors.test.js`. Remaining known gaps are listed per milestone in [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md).
+The model defects (Milestone 1: seat locking, generated IDs, the booking TTL, duplicate indexes, email regex, Booking virtuals, Cinema coordinates) are fixed and covered by `tests/integration/models/`. A database created before Milestone 1 still has the booking TTL index until `npm run db:sync-indexes` runs. The auth and admin defects (Milestone 2) are fixed and covered by `tests/integration/auth.test.js`, `auth-email.test.js`, `admin.test.js` and `errors.test.js`. Open items (eSewa not verified against its own docs, manual gateway refunds, lock-path hydration cost) are in [docs/PROJECT_STATUS.md](docs/PROJECT_STATUS.md#known-limitations-and-follow-ups).

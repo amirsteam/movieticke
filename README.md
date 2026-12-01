@@ -29,7 +29,7 @@ src/
 
 ## 📦 Tech Stack
 
-- **Runtime**: Node.js 18+
+- **Runtime**: Node.js 24+ (26 LTS recommended, see `.nvmrc`)
 - **Framework**: Express.js
 - **Database**: MongoDB with Mongoose ODM
 - **Validation**: Joi
@@ -40,7 +40,7 @@ src/
 
 ### Prerequisites
 
-- Node.js >= 18.0.0
+- Node.js >= 24 (26 LTS recommended)
 - MongoDB running locally or remote connection string
 - npm or yarn package manager
 
@@ -123,9 +123,9 @@ src/
 ## 🔧 Available Scripts
 
 ```bash
-npm run dev      # Start development server with nodemon
+npm run dev      # Start development server with node --watch
 npm start        # Start production server
-npm run build    # Build TypeScript (if using TS)
+npm test         # Run Jest tests (in-memory MongoDB, no setup needed)
 npm run lint     # Run ESLint
 ```
 

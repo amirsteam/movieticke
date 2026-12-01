@@ -61,11 +61,7 @@ class Database {
       console.warn('⚠️  Mongoose disconnected from MongoDB');
     });
 
-    // Graceful shutdown
-    process.on('SIGINT', async () => {
-      await this.disconnect();
-      process.exit(0);
-    });
+    // Graceful shutdown (SIGINT/SIGTERM) is owned by server.js.
   }
 
   /**

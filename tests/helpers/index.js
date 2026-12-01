@@ -1,0 +1,93 @@
+const bcrypt = require('bcryptjs');
+const User = require('../../src/models/User.model');
+const { generateAccessToken } = require('../../src/utils/jwt');
+const { authRateLimit } = require('../../src/middlewares/auth');
+
+/** Password every helper-created user gets unless one is passed. Satisfies the Joi password rule. */
+const DEFAULT_PASSWORD = 'Password123';
+
+let sequence = 0;
+const nextSequence = () => {
+  sequence += 1;
+  return sequence;
+};
+
+/** A unique Nepali mobile number in the (98|97)XXXXXXXX format. */
+const uniquePhone = () => `98${String(nextSequence()).padStart(8, '0')}`;
+
+/**
+ * Insert a user directly into the database and return the Mongoose document.
+ *
+ * The password is hashed here with a low bcrypt cost and inserted with insertMany,
+ * which skips the model's pre('save') hook (cost 12). That keeps tests fast while
+ * comparePassword() still works. Use the register endpoint to exercise the real hook.
+ *
+ * @param {Object} [overrides] - any User fields, plus `password` in plain text
+ * @returns {Promise<import('mongoose').Document>}
+ */
+const createUser = async ({ role = 'customer', password = DEFAULT_PASSWORD, ...overrides } = {}) => {
+  const n = nextSequence();
+  const [user] = await User.insertMany([
+    {
+      firstName: 'Test',
+      lastName: `User${n}`,
+      email: `user${n}@example.com`,
+      phone: uniquePhone(),
+      role,
+      password: await bcrypt.hash(password, 4),
+      ...overrides,
+    },
+  ]);
+  return user;
+};
+
+/**
+ * Authorization header for a user, signed with the app's real access-token utility.
+ * Usage: request(app).get('/api/v1/auth/me').set(authHeader(user))
+ */
+const authHeader = (user) => ({
+  Authorization: `Bearer ${generateAccessToken(user._id.toString())}`,
+});
+
+/** A valid body for POST /auth/register. */
+const registerPayload = (overrides = {}) => ({
+  firstName: 'Ram',
+  lastName: 'Bahadur',
+  email: `ram${nextSequence()}@example.com`,
+  phone: uniquePhone(),
+  password: DEFAULT_PASSWORD,
+  confirmPassword: DEFAULT_PASSWORD,
+  ...overrides,
+});
+
+/**
+ * Assert an error response. Kept in one place because Milestone 2 changes the
+ * error body from { status, message } to { success: false, message }.
+ */
+const expectError = (res, statusCode) => {
+  expect(res.status).toBe(statusCode);
+  expect(res.body.success).not.toBe(true);
+  expect(typeof res.body.message).toBe('string');
+};
+
+/**
+ * Reset the login rate limiter (5 failed attempts per 15 minutes per IP) for
+ * supertest's loopback client. The limiter is module-level, so its counts
+ * otherwise carry across tests in a file.
+ * TODO(Milestone 2, scope item 8): remove once authRateLimit is skipped under NODE_ENV=test.
+ */
+const resetAuthRateLimit = async () => {
+  await Promise.all(
+    ['::ffff:127.0.0.1', '127.0.0.1', '::1'].map((key) => authRateLimit.resetKey(key))
+  );
+};
+
+module.exports = {
+  DEFAULT_PASSWORD,
+  createUser,
+  authHeader,
+  registerPayload,
+  expectError,
+  resetAuthRateLimit,
+  uniquePhone,
+};

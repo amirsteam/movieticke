@@ -8,6 +8,10 @@ const rateLimit = require('express-rate-limit');
 const config = require('./config');
 const { errorHandler, notFoundHandler } = require('./middlewares/errorHandler');
 
+// Register every Mongoose model up front, so populate() across refs (e.g. User.preferredCinemas → Cinema)
+// works even when no route has required the referenced model yet.
+require('./models');
+
 /**
  * Initialize Express application with middleware and security configurations
  * @returns {Express.Application}

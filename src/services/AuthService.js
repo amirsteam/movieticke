@@ -1,13 +1,11 @@
 const UserRepository = require('../repositories/UserRepository');
 const {
   generateTokens,
-  generateAccessToken,
   verifyToken,
 } = require('../utils/jwt');
 const {
   UnauthorizedError,
   BadRequestError,
-  ConflictError,
 } = require('../utils/errors');
 const config = require('../config');
 
@@ -306,7 +304,7 @@ class AuthService {
    * @param {string} token - Email verification token
    * @returns {Promise<Object>}
    */
-  async verifyEmail(token) {
+  async verifyEmail(_token) {
     // TODO: Implement email verification token logic
     // For now, this is a placeholder
     throw new Error('Email verification not yet implemented');
@@ -317,7 +315,7 @@ class AuthService {
    * @param {string} email
    * @returns {Promise<void>}
    */
-  async requestPasswordReset(email) {
+  async requestPasswordReset(_email) {
     // TODO: Implement password reset token generation and email sending
     // For now, this is a placeholder
     throw new Error('Password reset not yet implemented');
@@ -329,7 +327,7 @@ class AuthService {
    * @param {string} newPassword
    * @returns {Promise<void>}
    */
-  async resetPassword(token, newPassword) {
+  async resetPassword(_token, _newPassword) {
     // TODO: Implement password reset verification and update
     // For now, this is a placeholder
     throw new Error('Password reset not yet implemented');

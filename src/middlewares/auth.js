@@ -1,5 +1,5 @@
 const asyncHandler = require('../utils/asyncHandler');
-const { UnauthorizedError, ForbiddenError } = require('../utils/errors');
+const { UnauthorizedError, ForbiddenError, NotFoundError } = require('../utils/errors');
 const { verifyToken, extractTokenFromHeader } = require('../utils/jwt');
 const User = require('../models/User.model');
 

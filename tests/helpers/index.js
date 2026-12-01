@@ -103,6 +103,46 @@ const createMovie = async (overrides = {}) => {
   });
 };
 
+/**
+ * Insert a Cinema directly (default: active, in Kathmandu, no coordinates).
+ * Pass `coordinates: [lng, lat]` for a geo-searchable cinema.
+ * @param {Object} [options]
+ */
+const createCinema = async ({ coordinates, location = {}, ...overrides } = {}) => {
+  const Cinema = require('../../src/models/Cinema.model');
+  const n = nextSequence();
+  return Cinema.create({
+    name: `Test Cinema ${n}`,
+    location: {
+      address: 'New Road',
+      city: 'Kathmandu',
+      ...location,
+      ...(coordinates && { coordinates: { type: 'Point', coordinates } }),
+    },
+    contact: { phone: '01-4000000' },
+    ...overrides,
+  });
+};
+
+/**
+ * Insert a Hall in `cinemaId` with a generated rows × columns regular layout.
+ * @param {string} cinemaId
+ * @param {Object} [options] - { rows, columns, layoutOptions, ...Hall fields }
+ */
+const createHall = async (cinemaId, { rows = 3, columns = 4, layoutOptions, ...overrides } = {}) => {
+  const Hall = require('../../src/models/Hall.model');
+  const n = nextSequence();
+  return Hall.create({
+    name: `Hall ${n}`,
+    hallNumber: n,
+    cinema: cinemaId,
+    capacity: rows * columns,
+    basePrice: 400,
+    seatLayout: Hall.generateSeatLayout(rows, columns, layoutOptions),
+    ...overrides,
+  });
+};
+
 /** A valid body for POST /auth/register. */
 const registerPayload = (overrides = {}) => ({
   firstName: 'Ram',
@@ -142,6 +182,8 @@ module.exports = {
   createUser,
   createShow,
   createMovie,
+  createCinema,
+  createHall,
   authHeader,
   registerPayload,
   expectError,

@@ -97,6 +97,7 @@ const createApp = () => {
         auth: `${config.apiPrefix}/auth`,
         admin: `${config.apiPrefix}/admin`,
         movies: `${config.apiPrefix}/movies`,
+        cinemas: `${config.apiPrefix}/cinemas`,
       },
     });
   });

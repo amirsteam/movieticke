@@ -2,11 +2,9 @@ const MovieRepository = require('../repositories/MovieRepository');
 const AuditService = require('./AuditService');
 const { STATUS_TRANSITIONS } = require('../models/Movie.model');
 const { slugify } = require('../utils/slug');
+const { withUniqueSlug } = require('../utils/uniqueSlug');
 const { SORTS } = require('../validators/movie.validator');
 const { ConflictError, ForbiddenError, NotFoundError } = require('../utils/errors');
-
-const SLUG_ATTEMPTS = 5;
-const isSlugConflict = (error) => error && error.code === 11000 && error.keyPattern && error.keyPattern.slug;
 
 /**
  * Movie catalogue: public browsing and admin management.
@@ -181,33 +179,18 @@ class MovieService {
   }
 
   /**
-   * Run `write(slug)` with the first free slug for `title`, retrying with the next
-   * suffix if a concurrent write took it (unique index violation).
+   * Run `write(slug)` with the first free slug for `title` (see utils/uniqueSlug.js)
    * @param {string} title
    * @param {(slug: string) => Promise<any>} write
    * @param {string} [currentSlug] - this movie's own slug, which may be kept
    */
   async withUniqueSlug(title, write, currentSlug) {
-    const base = slugify(title, { fallback: 'movie' });
-    for (let attempt = 0; attempt < SLUG_ATTEMPTS; attempt += 1) {
-      const taken = (await MovieRepository.findSlugsLike(base)).filter((s) => s !== currentSlug);
-      const slug = this.nextFreeSlug(base, taken, currentSlug);
-      try {
-        return await write(slug);
-      } catch (error) {
-        if (!isSlugConflict(error)) throw error;
-      }
-    }
-    throw new ConflictError('Could not generate a unique slug, please retry');
-  }
-
-  nextFreeSlug(base, taken, currentSlug) {
-    if (currentSlug && (currentSlug === base || new RegExp(`^${base}-\\d+$`).test(currentSlug))) {
-      return currentSlug;
-    }
-    if (!taken.includes(base)) return base;
-    const suffixes = taken.map((s) => Number(s.slice(base.length + 1)) || 1);
-    return `${base}-${Math.max(1, ...suffixes) + 1}`;
+    return withUniqueSlug({
+      base: slugify(title, { fallback: 'movie' }),
+      findTaken: (base) => MovieRepository.findSlugsLike(base),
+      write,
+      currentSlug,
+    });
   }
 }
 

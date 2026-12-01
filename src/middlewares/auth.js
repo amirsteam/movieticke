@@ -212,10 +212,12 @@ const canManageCinema = asyncHandler(async (req, res, next) => {
     return next();
   }
 
-  // Cinema manager can only manage their assigned cinema
+  // Cinema manager can only manage their assigned (active) cinema. The cinema id comes
+  // from /cinemas/:id or the nested /cinemas/:cinemaId/... routes; validate it first.
   if (req.user.role === 'cinema_manager') {
     const Cinema = require('../models/Cinema.model');
-    const cinema = await Cinema.findById(req.params.id);
+    const cinemaId = req.params.cinemaId || req.params.id;
+    const cinema = cinemaId ? await Cinema.findById(cinemaId).select('manager') : null;
 
     if (!cinema) {
       throw new NotFoundError('Cinema not found');

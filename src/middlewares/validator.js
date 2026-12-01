@@ -83,6 +83,20 @@ const validateObjectId = (paramName = 'id') => {
 };
 
 /**
+ * Validate several ObjectId route params at once, e.g. validateObjectIds('cinemaId', 'hallId').
+ * Use this (not two validateObjectId calls) on routes with more than one param:
+ * validate() replaces req.params with the validated object, so a schema that names only
+ * one param strips the others.
+ */
+const validateObjectIds = (...paramNames) =>
+  validate(
+    Joi.object(
+      Object.fromEntries(paramNames.map((name) => [name, commonSchemas.objectId.required()]))
+    ),
+    'params'
+  );
+
+/**
  * Validate pagination query params
  */
 const validatePagination = () => {
@@ -92,6 +106,7 @@ const validatePagination = () => {
 module.exports = {
   validate,
   validateObjectId,
+  validateObjectIds,
   validatePagination,
   commonSchemas,
 };

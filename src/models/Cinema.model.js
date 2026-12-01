@@ -1,5 +1,6 @@
 const mongoose = require('mongoose');
 const softDelete = require('./plugins/softDelete');
+const { slugify } = require('../utils/slug');
 
 /** [longitude, latitude] within valid ranges. */
 const isLngLat = (value) =>
@@ -203,13 +204,21 @@ cinemaSchema.index({ 'location.coordinates': '2dsphere' });
 cinemaSchema.index({ isFeatured: 1, isActive: 1 });
 cinemaSchema.index({ name: 1 });
 
-// Text search
-cinemaSchema.index({
-  name: 'text',
-  nameNepali: 'text',
-  'location.address': 'text',
-  'location.city': 'text',
-});
+// Text search (GET /cinemas?q=). 'none' = no English stemming, for Nepali place names.
+cinemaSchema.index(
+  {
+    name: 'text',
+    nameNepali: 'text',
+    'location.address': 'text',
+    'location.city': 'text',
+  },
+  {
+    name: 'cinema_text_search',
+    default_language: 'none',
+    language_override: 'textSearchLanguage',
+    weights: { name: 10, nameNepali: 10, 'location.city': 3, 'location.address': 2 },
+  }
+);
 
 // =====================================
 // Virtual Fields
@@ -231,27 +240,21 @@ cinemaSchema.virtual('shows', {
 
 // Full address formatted
 cinemaSchema.virtual('fullAddress').get(function () {
-  return `${this.location.address}, ${this.location.city}`;
+  if (!this.location?.address) return undefined;
+  return [this.location.address, this.location.city].filter(Boolean).join(', ');
 });
 
 // =====================================
 // Middleware (Hooks)
 // =====================================
 
-// Generate slug before saving
-cinemaSchema.pre('save', function (next) {
-  if (this.isModified('name') && !this.slug) {
-    this.slug = this.name
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/(^-|-$)/g, '');
-
-    // Add city for uniqueness
-    if (this.location?.city) {
-      this.slug = `${this.slug}-${this.location.city.toLowerCase()}`;
-    }
+// Fallback slug for documents created outside CinemaService (which assigns readable,
+// de-duplicated "name-city" slugs): name, city and the id suffix.
+cinemaSchema.pre('validate', function () {
+  if (!this.slug && this.name) {
+    const base = slugify(`${this.name} ${this.location?.city || ''}`, { fallback: 'cinema' });
+    this.slug = `${base}-${this._id.toString().slice(-6)}`;
   }
-  next();
 });
 
 // Soft delete: find*/countDocuments hide inactive cinemas unless { includeInactive: true }

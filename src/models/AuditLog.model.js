@@ -17,9 +17,17 @@ const AUDIT_ACTIONS = [
   'movie.update',
   'movie.status_change',
   'movie.delete',
+  'cinema.create',
+  'cinema.update',
+  'cinema.delete',
+  'hall.create',
+  'hall.update',
+  'hall.seats_update',
+  'hall.maintenance',
+  'hall.delete',
 ];
 
-const AUDIT_TARGET_TYPES = ['User', 'Movie'];
+const AUDIT_TARGET_TYPES = ['User', 'Movie', 'Cinema', 'Hall'];
 
 const auditLogSchema = new mongoose.Schema(
   {

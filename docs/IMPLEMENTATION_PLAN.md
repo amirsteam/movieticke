@@ -18,7 +18,7 @@ This plan takes the repo from its current state (scaffold, 7 models, auth module
 | 1 | Data-layer correctness fixes | 0 | ☑ |
 | 2 | Auth hardening and completion | 0 | ☑ |
 | 3 | Movies module | 1, 2 | ☑ |
-| 4 | Cinemas and halls module | 1, 2 | ☐ |
+| 4 | Cinemas and halls module | 1, 2 | ☑ |
 | 5 | Shows and seat map | 3, 4 | ☐ |
 | 6 | Seat locking and booking creation | 5 | ☐ |
 | 7 | Payments (eSewa, Khalti) and confirmation | 6 | ☐ |
@@ -208,6 +208,8 @@ Write integration tests covering the filters, pagination, slug collisions, role 
 6. `canManageCinema` must read the cinema id from `:cinemaId` or `:id`.
 
 **Done when:** endpoint tests cover the manager-scope rules (a manager of cinema A gets 403 on cinema B) and geo search, and `docs/CINEMAS_API.md` exists.
+
+**Done (notes for later milestones):** geo search uses a `$geoNear` aggregation (`$near` cannot be counted or combined with `$text`), so `q` and `near` are mutually exclusive. Hall `capacity`/`seatLabel` were computed in `pre('save')` after validation (same bug class as Milestone 1 item 5); they are now computed in `pre('validate')`, and seat labels are validated unique per hall. `validate()` replaces `req.params`, so routes with two ids use `validateObjectIds('cinemaId', 'hallId')`. The cinema text index now uses `default_language: 'none'` (run `npm run db:sync-indexes` on existing databases). Managers cannot change `manager` or `isFeatured`; only admins delete cinemas. Cinema and hall deletes are refused while upcoming shows exist. Maintenance does not cancel scheduled shows; Milestone 5 must refuse to schedule shows in halls under maintenance or inactive. Slug uniqueness is shared in `utils/uniqueSlug.js`. `tests/helpers` has `createCinema()` and `createHall()`.
 
 #### Prompt
 

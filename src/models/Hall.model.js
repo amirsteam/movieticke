@@ -1,6 +1,8 @@
 const mongoose = require('mongoose');
 const softDelete = require('./plugins/softDelete');
 
+const ROW_LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+
 /**
  * Hall Schema (Screen/Auditorium within a Cinema)
  *
@@ -202,31 +204,25 @@ hallSchema.virtual('displayName').get(function () {
 // Middleware (Hooks)
 // =====================================
 
-// Validate capacity matches seat count
-hallSchema.pre('save', function (next) {
-  if (this.seatLayout?.seats) {
-    const activeSeats = this.seatLayout.seats.filter(
-      (seat) => seat.isActive
-    ).length;
+// Before validation (seatLabel and capacity are required): fill missing seat labels
+// from row + number, and set capacity to the number of active seats when a layout exists.
+hallSchema.pre('validate', function () {
+  const seats = this.seatLayout?.seats;
+  if (!seats || seats.length === 0) return;
 
-    if (this.capacity !== activeSeats) {
-      this.capacity = activeSeats;
+  seats.forEach((seat) => {
+    if (!seat.seatLabel && seat.row && seat.number) {
+      seat.seatLabel = `${String(seat.row).toUpperCase()}${seat.number}`;
     }
-  }
-  next();
+  });
+  this.capacity = seats.filter((seat) => seat.isActive !== false).length;
 });
 
-// Generate seat labels if not provided
-hallSchema.pre('save', function (next) {
-  if (this.seatLayout?.seats) {
-    this.seatLayout.seats.forEach((seat) => {
-      if (!seat.seatLabel) {
-        seat.seatLabel = `${seat.row}${seat.number}`;
-      }
-    });
-  }
-  next();
-});
+// Seat labels must be unique within a hall (shows and bookings refer to seats by label)
+hallSchema.path('seatLayout.seats').validate(function (seats) {
+  const labels = seats.map((s) => s.seatLabel);
+  return new Set(labels).size === labels.length;
+}, 'Seat labels must be unique within a hall');
 
 // Soft delete: find*/countDocuments hide inactive halls (and halls under maintenance) unless { includeInactive: true }
 hallSchema.plugin(softDelete, { extraFilter: { isMaintenance: false } });
@@ -333,43 +329,44 @@ hallSchema.statics.findByFeatures = function (features) {
 };
 
 /**
- * Generate standard seat layout
- * @param {number} rows - Number of rows
- * @param {number} seatsPerRow - Seats per row
- * @param {Object} options - Layout options
- * @returns {Object} Seat layout
+ * Generate a rectangular seat layout: rows A, B, C, ... (at most 26) with seats
+ * numbered 1..seatsPerRow, labelled A1, A2, ...
+ *
+ * @param {number} rows - number of rows (1-26)
+ * @param {number} seatsPerRow - seats per row
+ * @param {Object} [options]
+ * @param {string} [options.seatType='regular'] - default type of every seat
+ * @param {Object<string, string>} [options.rowTypes] - type per row letter, e.g. { J: 'vip' }
+ * @param {Object<string, number>} [options.typeMultipliers] - priceMultiplier per type, e.g. { vip: 1.5 }
+ * @param {string[]} [options.aisles] - free-form aisle markers, e.g. ['after-row-D']
+ * @returns {{rows: number, columns: number, seats: Object[], aisles: string[]}}
  */
-hallSchema.statics.generateSeatLayout = function (
-  rows,
-  seatsPerRow,
-  options = {}
-) {
+hallSchema.statics.generateSeatLayout = function (rows, seatsPerRow, options = {}) {
+  if (rows < 1 || rows > ROW_LETTERS.length) {
+    throw new RangeError(`rows must be between 1 and ${ROW_LETTERS.length}`);
+  }
+  const { seatType = 'regular', rowTypes = {}, typeMultipliers = {}, aisles = [] } = options;
   const seats = [];
-  const rowLetters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
 
-  for (let i = 0; i < rows; i++) {
-    const row = rowLetters[i] || `${rowLetters[rowLetters.length - 1]}${i - rowLetters.length + 1}`;
-
-    for (let j = 1; j <= seatsPerRow; j++) {
+  for (let i = 0; i < rows; i += 1) {
+    const row = ROW_LETTERS[i];
+    const type = rowTypes[row] || seatType;
+    for (let number = 1; number <= seatsPerRow; number += 1) {
       seats.push({
         row,
-        number: j,
-        seatLabel: `${row}${j}`,
-        type: options.seatType || 'regular',
+        number,
+        seatLabel: `${row}${number}`,
+        type,
         isActive: true,
-        priceMultiplier: 1.0,
+        priceMultiplier: typeMultipliers[type] || 1.0,
       });
     }
   }
 
-  return {
-    rows,
-    columns: seatsPerRow,
-    seats,
-    aisles: options.aisles || [],
-  };
+  return { rows, columns: seatsPerRow, seats, aisles };
 };
 
 const Hall = mongoose.model('Hall', hallSchema);
 
 module.exports = Hall;
+module.exports.ROW_LETTERS = ROW_LETTERS;

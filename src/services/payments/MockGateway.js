@@ -4,10 +4,13 @@ const { PaymentGateway } = require('./PaymentGateway');
 /**
  * Deterministic gateway for tests and local development (PAYMENT_MODE=mock).
  *
- * lookup() reports success for the payment's full amount unless an outcome was set:
+ * lookup() reports 'pending' (the customer hasn't paid) until an outcome is set:
+ *   MockGateway.setOutcome(transactionId, { status: 'success' })              // full amount
  *   MockGateway.setOutcome(transactionId, { status: 'failed' })
  *   MockGateway.setOutcome(transactionId, { status: 'success', amount: 1 })   // mismatch
- * Locally, POST /payments/verify { transactionId, mockStatus } sets the outcome first.
+ * POST /payments/verify on a mock payment sets { status: mockStatus || 'success' } first,
+ * unless an outcome is already set, i.e. "the customer paid, then verified". The
+ * reconciliation job never sets one, so abandoned mock payments stay pending.
  */
 class MockGateway extends PaymentGateway {
   constructor() {
@@ -21,6 +24,10 @@ class MockGateway extends PaymentGateway {
 
   setOutcome(transactionId, outcome) {
     this.outcomes.set(transactionId, outcome);
+  }
+
+  hasOutcome(transactionId) {
+    return this.outcomes.has(transactionId);
   }
 
   clear() {
@@ -43,7 +50,7 @@ class MockGateway extends PaymentGateway {
 
   async lookup(payment) {
     const outcome = this.outcomes.get(payment.transactionId) || {};
-    const status = outcome.status || 'success';
+    const status = outcome.status || 'pending';
     return {
       status,
       amount: outcome.amount !== undefined ? outcome.amount : status === 'success' ? payment.amount : null,

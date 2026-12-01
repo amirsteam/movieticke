@@ -207,7 +207,7 @@ showDetails: {
 
 **Static Methods:**
 - `findByBookingNumber()`, `findByUser()`, `getUpcoming()`, `getPast()`
-- `expirePendingBookings()`, `completePastBookings()`
+- expiry and completion are background jobs in `src/jobs/` (Milestone 8)
 
 **Indexes:**
 - bookingNumber (unique), user+createdAt, show+status

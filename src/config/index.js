@@ -74,6 +74,25 @@ const config = {
     cleaningBufferMinutes: parseInt(process.env.SHOW_CLEANING_BUFFER_MIN, 10) || 15,
   },
 
+  // Background jobs (src/jobs). Enable on exactly ONE instance.
+  jobs: {
+    enabled: process.env.JOBS_ENABLED === 'true',
+    // Cron expressions, evaluated in Nepal time
+    schedules: {
+      releaseExpiredLocks: process.env.JOB_RELEASE_LOCKS_CRON || '* * * * *',
+      expirePendingBookings: process.env.JOB_EXPIRE_BOOKINGS_CRON || '* * * * *',
+      reconcilePayments: process.env.JOB_RECONCILE_PAYMENTS_CRON || '*/10 * * * *',
+      completeShowsAndBookings: process.env.JOB_COMPLETE_SHOWS_CRON || '5 * * * *',
+      promoteReleasedMovies: process.env.JOB_PROMOTE_MOVIES_CRON || '0 3 * * *',
+      endMovies: process.env.JOB_END_MOVIES_CRON || '15 3 * * *',
+    },
+    // Payments still open after this many minutes are looked up with the gateway
+    reconcileAfterMinutes: parseInt(process.env.PAYMENT_RECONCILE_AFTER_MIN, 10) || 15,
+    // A now_showing movie without endDate ends this many days after its last show
+    movieIdleDays: parseInt(process.env.MOVIE_IDLE_DAYS, 10) || 14,
+    batchSize: parseInt(process.env.JOB_BATCH_SIZE, 10) || 500,
+  },
+
   // Bookings and pricing (NPR)
   booking: {
     maxSeatsPerBooking: parseInt(process.env.MAX_SEATS_PER_BOOKING, 10) || 10,

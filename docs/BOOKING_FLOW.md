@@ -560,7 +560,7 @@ This document illustrates the end-to-end booking flow with all MongoDB operation
 ```javascript
 ┌─────────────────────────────────────────────────────────────┐
 │  Background Job (runs every 1 hour)                         │
-│  Booking.completePastBookings()                             │
+│  src/jobs/completeShowsAndBookings.js                       │
 └─────────────────────────────────────────────────────────────┘
                             │
                 ┌───────────┴───────────┐

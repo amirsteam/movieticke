@@ -184,22 +184,18 @@ Show.aggregate([
 
 ## 🛠️ Background Jobs Required
 
-```javascript
-// Every 1 minute
-Show.cleanupExpiredLocks()
+Implemented in `src/jobs/` (one module per job, each with an async `run()` returning counts) and scheduled by `src/jobs/scheduler.js` (node-cron, Nepal time) when `JOBS_ENABLED=true` on exactly one instance:
 
-// Every 5 minutes
-Booking.expirePendingBookings()
+| Job | Default schedule | What it does |
+| --- | --- | --- |
+| `releaseExpiredLocks` | every minute | `Show.cleanupExpiredLocks()`: frees expired seat locks, counters recomputed |
+| `expirePendingBookings` | every minute | pending bookings past `expiresAt` → `expired` via `BookingService.expireBooking` (seats released) |
+| `reconcilePayments` | every 10 minutes | open payments older than `PAYMENT_RECONCILE_AFTER_MIN` (15) are looked up with the gateway and settled through `PaymentService.settle` |
+| `completeShowsAndBookings` | hourly (:05) | shows past `endTime` → `completed`; their confirmed bookings → `completed` (checked in) or `no_show` |
+| `promoteReleasedMovies` | daily 03:00 | `coming_soon` movies past `releaseDate` → `now_showing` |
+| `endMovies` | daily 03:15 | `now_showing` movies with no upcoming shows → `ended` after `endDate`, or `MOVIE_IDLE_DAYS` (14) after their last show |
 
-// Every 10 minutes
-Payment.getPendingOld(15) // Check stale payments
-
-// Every 1 hour
-Booking.completePastBookings() // Mark as completed or no-show
-
-// Daily
-Show.deleteMany({ date: { $lt: Date.now() - 30*24*60*60*1000 }}) // Archive old shows
-```
+Shows and bookings are never deleted by jobs; archiving old data is out of scope for now.
 
 ---
 

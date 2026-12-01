@@ -61,6 +61,9 @@ const movieSchema = new mongoose.Schema(
       type: Date,
       required: [true, 'Release date is required'],
     },
+    // Optional last day of the theatrical run; the endMovies job ends the movie after it
+    // (when no upcoming shows remain)
+    endDate: Date,
     language: {
       type: String,
       required: [true, 'Language is required'],

@@ -476,54 +476,9 @@ bookingSchema.statics.getPast = function (userId) {
     .limit(20);
 };
 
-/**
- * Expire pending bookings (cleanup job)
- * @returns {Promise<void>}
- */
-bookingSchema.statics.expirePendingBookings = async function () {
-  const now = new Date();
-
-  await this.updateMany(
-    {
-      status: 'pending',
-      expiresAt: { $lt: now },
-    },
-    {
-      $set: { status: 'expired' },
-    }
-  );
-};
-
-/**
- * Complete past bookings (cleanup job)
- * @returns {Promise<void>}
- */
-bookingSchema.statics.completePastBookings = async function () {
-  const now = new Date();
-
-  await this.updateMany(
-    {
-      status: 'confirmed',
-      'showDetails.showTime': { $lt: now },
-      checkedIn: true,
-    },
-    {
-      $set: { status: 'completed' },
-    }
-  );
-
-  // Mark no-shows
-  await this.updateMany(
-    {
-      status: 'confirmed',
-      'showDetails.showTime': { $lt: now },
-      checkedIn: false,
-    },
-    {
-      $set: { status: 'no_show' },
-    }
-  );
-};
+// Expiring pending bookings and completing past ones are background jobs
+// (src/jobs/expirePendingBookings.js, src/jobs/completeShowsAndBookings.js), which also
+// release seats and wait for the show to complete.
 
 const Booking = mongoose.model('Booking', bookingSchema);
 

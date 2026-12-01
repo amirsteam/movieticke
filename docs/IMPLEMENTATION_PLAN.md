@@ -22,7 +22,7 @@ This plan takes the repo from its current state (scaffold, 7 models, auth module
 | 5 | Shows and seat map | 3, 4 | ☑ |
 | 6 | Seat locking and booking creation | 5 | ☑ |
 | 7 | Payments (eSewa, Khalti) and confirmation | 6 | ☑ (eSewa needs sandbox verification) |
-| 8 | Background jobs | 6, 7 | ☐ |
+| 8 | Background jobs | 6, 7 | ☑ |
 | 9 | Cancellation, refunds, check-in, tickets | 7 | ☐ |
 | 10 | Admin and cinema-manager reporting | 3–9 | ☐ |
 | 11 | Production readiness | all | ☐ |
@@ -358,6 +358,8 @@ Tests (MockGateway, MongoMemoryReplSet transactions): success path end to end fr
 3. Per-job overlap guard (skip if the previous run is still going), structured logs with counts, and the jobs stop on shutdown.
 
 **Done when:** each job has an integration test that seeds state, runs the function and asserts the result, and the scheduler wiring is covered by a smoke test.
+
+**Done (notes for later milestones):** six jobs (the five planned plus `promoteReleasedMovies`, from the Milestone 3 notes). `MockGateway.lookup` now reports `pending` until an outcome is set (verify in mock mode defaults to success), so reconciliation never confirms abandoned mock payments. The unused `Booking.expirePendingBookings`/`completePastBookings` statics were removed (they didn't release seats). `scheduler.start()` validates every cron expression before scheduling anything (an invalid one used to leak earlier timers). Jobs act as the system and are not written to the audit log. Movies gained an optional `endDate`.
 
 #### Prompt
 

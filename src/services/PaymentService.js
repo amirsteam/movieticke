@@ -118,8 +118,8 @@ class PaymentService {
     if (!payment || !(user.role === 'admin' || payment.user.equals(user._id))) {
       throw new NotFoundError('Payment not found');
     }
-    if (mockStatus && payment.paymentMethod === 'mock') {
-      gateways.mock.setOutcome(transactionId, { status: mockStatus });
+    if (payment.paymentMethod === 'mock' && (mockStatus || !gateways.mock.hasOutcome(transactionId))) {
+      gateways.mock.setOutcome(transactionId, { status: mockStatus || 'success' });
     }
     return this.settle(payment);
   }

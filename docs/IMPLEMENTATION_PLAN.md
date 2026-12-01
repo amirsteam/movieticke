@@ -19,7 +19,7 @@ This plan takes the repo from its current state (scaffold, 7 models, auth module
 | 2 | Auth hardening and completion | 0 | ☑ |
 | 3 | Movies module | 1, 2 | ☑ |
 | 4 | Cinemas and halls module | 1, 2 | ☑ |
-| 5 | Shows and seat map | 3, 4 | ☐ |
+| 5 | Shows and seat map | 3, 4 | ☑ |
 | 6 | Seat locking and booking creation | 5 | ☐ |
 | 7 | Payments (eSewa, Khalti) and confirmation | 6 | ☐ |
 | 8 | Background jobs | 6, 7 | ☐ |
@@ -245,6 +245,8 @@ Tests: manager scope (a manager of cinema A gets 403 on cinema B and its halls),
 6. A small `utils/time.js` for Nepal-local date handling (store UTC, compute local dates with `Intl` or `date-fns-tz`).
 
 **Done when:** tests cover overlap detection, seat copy, the timezone date bucket (a show at 00:30 NPT falls on the right local day), and the seat-map merge.
+
+**Done (notes for later milestones):** show seats are a snapshot (row, number, type, priceMultiplier) and shows carry `basePrice`/`pricing`; use `show.priceForSeat(seat)` for booking prices (Milestone 6). `Show.date` is the Nepal calendar day as UTC midnight (`utils/time.js`). Scheduling is a transaction that also bumps `Hall.scheduleVersion`, so concurrent overlapping inserts can't both commit (a plain check-then-insert, even in a transaction, has a write-skew race); **MongoDB must run as a replica set** in every environment from now on. `Show.lockSeats` now also requires the show to be on sale (`open_for_booking`/`selling_fast`) and not started. Time/price changes are refused while any seat is locked or booked, atomically. `ShowService.onShowCancelled(show, context)` is the Milestone 9 hook. `GET /shows` lists only shows on sale (`includeSoldOut` adds sold out). Movie status promotion and show `completed` status are left to Milestone 8 jobs.
 
 #### Prompt
 

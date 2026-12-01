@@ -1,5 +1,7 @@
 const express = require('express');
 const MovieController = require('../controllers/MovieController');
+const ShowController = require('../controllers/ShowController');
+const { validateShowtimes } = require('../validators/show.validator');
 const { protect, restrictTo, optionalAuth } = require('../middlewares/auth');
 const { validateObjectId } = require('../middlewares/validator');
 const {
@@ -27,6 +29,7 @@ router.get('/featured', validateSimpleList, MovieController.listFeatured);
 router.get('/now-showing', validateSimpleList, MovieController.listNowShowing);
 router.get('/coming-soon', validateSimpleList, MovieController.listComingSoon);
 router.get('/:idOrSlug', optionalAuth, validateIdOrSlug, MovieController.getMovie);
+router.get('/:idOrSlug/showtimes', validateIdOrSlug, validateShowtimes, ShowController.getShowtimes);
 
 // Admin
 router.post('/', adminOnly, validateCreateMovie, MovieController.createMovie);

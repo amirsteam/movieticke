@@ -44,6 +44,8 @@ const SELLING_FAST_PERCENT = 80;
 const LOCK_FIELDS = ['lockedBy', 'lockedAt', 'lockExpiry'];
 // Statuses that follow occupancy. scheduled/completed/cancelled are set explicitly and kept.
 const SELLING_STATUSES = ['open_for_booking', 'selling_fast', 'sold_out'];
+// Statuses in which seats can be locked (sold_out has none available anyway)
+const BOOKABLE_STATUSES = ['open_for_booking', 'selling_fast'];
 
 const toObjectId = (id) =>
   id instanceof mongoose.Types.ObjectId ? id : new mongoose.Types.ObjectId(String(id));
@@ -187,11 +189,25 @@ const validateSeatLabels = (show, seatLabels, { mustExist = false } = {}) => {
   return [...seatLabels];
 };
 
+// A show seat is a snapshot of the hall seat at scheduling time (position, type and price
+// multiplier) plus its live booking state, so later hall changes never alter a show.
 const showSeatSchema = new mongoose.Schema(
   {
     seatLabel: {
       type: String,
       required: true,
+    },
+    row: String,
+    number: Number,
+    type: {
+      type: String,
+      enum: ['regular', 'premium', 'vip', 'couple', 'wheelchair'],
+      default: 'regular',
+    },
+    priceMultiplier: {
+      type: Number,
+      default: 1,
+      min: 0,
     },
     status: {
       type: String,
@@ -252,7 +268,13 @@ const showSchema = new mongoose.Schema(
       index: true,
     },
 
-    // Pricing (can override hall pricing)
+    // Pricing snapshot: a seat costs pricing[seat.type] when set, else
+    // round(basePrice × seat.priceMultiplier). See Show.methods.priceForSeat.
+    basePrice: {
+      type: Number,
+      min: 0,
+      default: 0,
+    },
     pricing: {
       regular: Number,
       premium: Number,
@@ -320,6 +342,13 @@ const showSchema = new mongoose.Schema(
       type: Number,
       default: 0,
       min: 0,
+    },
+
+    // Set by ShowService.cancelShow
+    cancellation: {
+      cancelledAt: Date,
+      cancelledBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+      reason: String,
     },
 
     // Special Flags
@@ -426,9 +455,25 @@ showSchema.methods.fetchCurrentSeats = async function () {
   const doc = await this.constructor
     .findById(this._id)
     .setOptions({ includeInactive: true })
-    .select('seats isActive')
+    .select('seats isActive status startTime')
     .lean();
-  return doc ? { seats: doc.seats, isActive: doc.isActive !== false } : null;
+  if (!doc) return null;
+  return {
+    seats: doc.seats,
+    isActive: doc.isActive !== false,
+    isOnSale: doc.isActive !== false && BOOKABLE_STATUSES.includes(doc.status) && doc.startTime > new Date(),
+  };
+};
+
+/**
+ * Price of a seat in NPR: pricing[seat.type] when set, else round(basePrice × multiplier)
+ * @param {{type?: string, priceMultiplier?: number}} seat
+ * @returns {number}
+ */
+showSchema.methods.priceForSeat = function (seat) {
+  const typePrice = this.pricing && this.pricing[seat.type || 'regular'];
+  if (typeof typePrice === 'number') return typePrice;
+  return Math.round((this.basePrice || 0) * (seat.priceMultiplier || 1));
 };
 
 /**
@@ -459,7 +504,10 @@ showSchema.methods.lockSeats = async function (
   const result = await this.constructor.updateOne(
     {
       _id: this._id,
+      // on sale: active, open for booking and not started yet
       isActive: { $ne: false },
+      status: { $in: BOOKABLE_STATUSES },
+      startTime: { $gt: now },
       seats: {
         $all: labels.map((seatLabel) => ({ $elemMatch: { seatLabel, ...lockableQuery(now) } })),
       },
@@ -487,7 +535,7 @@ showSchema.methods.lockSeats = async function (
 
   const current = await this.fetchCurrentSeats();
   const unavailable =
-    current && current.isActive
+    current && current.isOnSale
       ? labels.filter((label) => {
         const seat = current.seats.find((s) => s.seatLabel === label);
         return !seat || !isLockable(seat, now);
@@ -704,3 +752,4 @@ showSchema.statics.cleanupExpiredLocks = async function () {
 const Show = mongoose.model('Show', showSchema);
 
 module.exports = Show;
+module.exports.BOOKABLE_STATUSES = BOOKABLE_STATUSES;

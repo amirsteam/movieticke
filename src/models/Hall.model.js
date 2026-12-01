@@ -162,6 +162,15 @@ const hallSchema = new mongoose.Schema(
       type: Boolean,
       default: false,
     },
+
+    // Bumped inside every show-scheduling transaction for this hall, so concurrent
+    // schedulers write the same document and MongoDB aborts all but one (prevents two
+    // overlapping shows being inserted at once). See ShowService.
+    scheduleVersion: {
+      type: Number,
+      default: 0,
+      select: false,
+    },
   },
   {
     timestamps: true,

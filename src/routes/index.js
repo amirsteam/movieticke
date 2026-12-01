@@ -7,39 +7,13 @@ const express = require('express');
 const router = express.Router();
 
 /**
- * API route structure (to be implemented):
- *
- * Authentication & Users:
- * - POST   /api/v1/auth/register
- * - POST   /api/v1/auth/login
- * - POST   /api/v1/auth/refresh
- * - GET    /api/v1/users/profile
- *
- * Movies:
- * - GET    /api/v1/movies
- * - GET    /api/v1/movies/:id
- * - POST   /api/v1/movies (admin)
- * - PATCH  /api/v1/movies/:id (admin)
- * - DELETE /api/v1/movies/:id (admin)
- *
- * Cinemas/Theaters:
- * - GET    /api/v1/cinemas
- * - GET    /api/v1/cinemas/:id
- * - POST   /api/v1/cinemas (admin)
- *
- * Showtimes:
- * - GET    /api/v1/showtimes
- * - POST   /api/v1/showtimes (admin)
- *
- * Bookings:
- * - POST   /api/v1/bookings
- * - GET    /api/v1/bookings/:id
- * - GET    /api/v1/bookings/user/me
- * - PATCH  /api/v1/bookings/:id/cancel
- *
- * Payments:
- * - POST   /api/v1/payments/initiate
- * - POST   /api/v1/payments/verify
+ * Mounted modules (see docs/*_API.md for every endpoint):
+ * - /auth     docs/AUTH_API.md     register, login, sessions, profile, email flows
+ * - /admin    docs/AUTH_API.md     user management, audit log
+ * - /movies   docs/MOVIES_API.md   catalogue (+ /movies/:idOrSlug/showtimes, docs/SHOWS_API.md)
+ * - /cinemas  docs/CINEMAS_API.md  cinemas and /cinemas/:cinemaId/halls
+ * - /shows    docs/SHOWS_API.md    scheduling, listings, seat maps
+ * Planned: /bookings (Milestone 6), /payments (Milestone 7).
  */
 
 // Health check for API
@@ -56,18 +30,12 @@ const authRoutes = require('./auth.routes');
 const adminRoutes = require('./admin.routes');
 const movieRoutes = require('./movie.routes');
 const cinemaRoutes = require('./cinema.routes');
+const showRoutes = require('./show.routes');
 
 router.use('/auth', authRoutes);
 router.use('/admin', adminRoutes);
 router.use('/movies', movieRoutes);
 router.use('/cinemas', cinemaRoutes);
-
-// TODO: Mount additional routes as they are implemented
-// const showRoutes = require('./show.routes');
-// const bookingRoutes = require('./booking.routes');
-// const paymentRoutes = require('./payment.routes');
-// router.use('/shows', showRoutes);
-// router.use('/bookings', bookingRoutes);
-// router.use('/payments', paymentRoutes);
+router.use('/shows', showRoutes);
 
 module.exports = router;

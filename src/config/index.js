@@ -68,6 +68,12 @@ const config = {
     passwordResetTtlMinutes: parseInt(process.env.PASSWORD_RESET_TTL_MINUTES, 10) || 60,
   },
 
+  // Show scheduling
+  shows: {
+    // Minutes added after the movie's duration before the hall is free again
+    cleaningBufferMinutes: parseInt(process.env.SHOW_CLEANING_BUFFER_MIN, 10) || 15,
+  },
+
   // Base URL of the client app; email links point at <clientUrl>/verify-email/<token> etc.
   clientUrl: (process.env.CLIENT_URL || 'http://localhost:3000').replace(/\/$/, ''),
 

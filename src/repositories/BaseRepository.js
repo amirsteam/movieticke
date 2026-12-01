@@ -1,6 +1,13 @@
 const { NotFoundError } = require('../utils/errors');
 
 /**
+ * Options every read/count method accepts:
+ * - includeInactive: true → bypass the soft-delete filter (see models/plugins/softDelete.js)
+ * - populate, select, sort, limit, skip, lean (where they make sense)
+ */
+const queryOptions = (options) => (options.includeInactive ? { includeInactive: true } : {});
+
+/**
  * Base Repository implementing common CRUD operations
  * All specific repositories should extend this class
  * Implements Repository Pattern for data access abstraction
@@ -31,7 +38,7 @@ class BaseRepository {
    * @throws {NotFoundError} if document not found
    */
   async findById(id, options = {}) {
-    let query = this.model.findById(id);
+    let query = this.model.findById(id).setOptions(queryOptions(options));
 
     if (options.populate) {
       query = query.populate(options.populate);
@@ -57,7 +64,7 @@ class BaseRepository {
    * @returns {Promise<Object|null>} Found document or null
    */
   async findOne(criteria, options = {}) {
-    let query = this.model.findOne(criteria);
+    let query = this.model.findOne(criteria).setOptions(queryOptions(options));
 
     if (options.populate) {
       query = query.populate(options.populate);
@@ -77,7 +84,7 @@ class BaseRepository {
    * @returns {Promise<Array>} Array of documents
    */
   async findAll(criteria = {}, options = {}) {
-    let query = this.model.find(criteria);
+    let query = this.model.find(criteria).setOptions(queryOptions(options));
 
     if (options.sort) {
       query = query.sort(options.sort);
@@ -110,8 +117,11 @@ class BaseRepository {
    * @returns {Promise<Object>} Updated document
    * @throws {NotFoundError} if document not found
    */
-  async updateById(id, data, options = { new: true, runValidators: true }) {
-    const document = await this.model.findByIdAndUpdate(id, data, options);
+  async updateById(id, data, options = {}) {
+    const { includeInactive, ...updateOptions } = { new: true, runValidators: true, ...options };
+    const document = await this.model
+      .findByIdAndUpdate(id, data, updateOptions)
+      .setOptions(queryOptions({ includeInactive }));
 
     if (!document) {
       throw new NotFoundError(`${this.model.modelName} not found`);
@@ -161,8 +171,8 @@ class BaseRepository {
    * @param {Object} criteria - Search criteria
    * @returns {Promise<number>} Count of documents
    */
-  async count(criteria = {}) {
-    return this.model.countDocuments(criteria);
+  async count(criteria = {}, options = {}) {
+    return this.model.countDocuments(criteria).setOptions(queryOptions(options));
   }
 
   /**
@@ -170,8 +180,8 @@ class BaseRepository {
    * @param {Object} criteria - Search criteria
    * @returns {Promise<boolean>} True if exists
    */
-  async exists(criteria) {
-    const count = await this.model.countDocuments(criteria);
+  async exists(criteria, options = {}) {
+    const count = await this.count(criteria, options);
     return count > 0;
   }
 
@@ -186,15 +196,16 @@ class BaseRepository {
     const limit = parseInt(options.limit, 10) || 10;
     const skip = (page - 1) * limit;
 
-    const queryOptions = {
+    const findOptions = {
       ...options,
       skip,
       limit,
     };
 
+    // Same criteria and soft-delete option for both, so `total` matches `data`.
     const [data, total] = await Promise.all([
-      this.findAll(criteria, queryOptions),
-      this.count(criteria),
+      this.findAll(criteria, findOptions),
+      this.count(criteria, options),
     ]);
 
     const totalPages = Math.ceil(total / limit);

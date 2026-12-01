@@ -1,7 +1,7 @@
 const bcrypt = require('bcryptjs');
 const User = require('../../src/models/User.model');
 const { generateAccessToken } = require('../../src/utils/jwt');
-const { authRateLimit } = require('../../src/middlewares/auth');
+const MailService = require('../../src/services/MailService');
 
 /** Password every helper-created user gets unless one is passed. Satisfies the Joi password rule. */
 const DEFAULT_PASSWORD = 'Password123';
@@ -92,26 +92,27 @@ const registerPayload = (overrides = {}) => ({
   ...overrides,
 });
 
-/**
- * Assert an error response. Kept in one place because Milestone 2 changes the
- * error body from { status, message } to { success: false, message }.
- */
+/** Assert an error response: status code and the { success: false, message } body. */
 const expectError = (res, statusCode) => {
   expect(res.status).toBe(statusCode);
-  expect(res.body.success).not.toBe(true);
+  expect(res.body.success).toBe(false);
   expect(typeof res.body.message).toBe('string');
 };
 
 /**
- * Reset the login rate limiter (5 failed attempts per 15 minutes per IP) for
- * supertest's loopback client. The limiter is module-level, so its counts
- * otherwise carry across tests in a file.
- * TODO(Milestone 2, scope item 8): remove once authRateLimit is skipped under NODE_ENV=test.
+ * Mail sent through MailService under NODE_ENV=test (console transport keeps an outbox).
+ * Clear it in beforeEach when a test asserts on mail.
  */
-const resetAuthRateLimit = async () => {
-  await Promise.all(
-    ['::ffff:127.0.0.1', '127.0.0.1', '::1'].map((key) => authRateLimit.resetKey(key))
-  );
+const mail = {
+  clear: () => MailService.clearOutbox(),
+  sentTo: (email) => MailService.outbox.filter((m) => m.to === email),
+  /** The token from the last emailed link `<CLIENT_URL>/<path>/<token>` sent to `email`. */
+  linkToken: (email, path) => {
+    const messages = MailService.outbox.filter((m) => m.to === email);
+    const last = messages[messages.length - 1];
+    const match = last && last.text.match(new RegExp(`/${path}/([A-Za-z0-9_-]+)`));
+    return match ? match[1] : null;
+  },
 };
 
 module.exports = {
@@ -121,6 +122,6 @@ module.exports = {
   authHeader,
   registerPayload,
   expectError,
-  resetAuthRateLimit,
+  mail,
   uniquePhone,
 };

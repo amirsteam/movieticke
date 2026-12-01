@@ -1,6 +1,6 @@
 const express = require('express');
 const AuthController = require('../controllers/AuthController');
-const { protect, authRateLimit } = require('../middlewares/auth');
+const { protect, authRateLimit, emailRateLimit } = require('../middlewares/auth');
 const {
   validateRegister,
   validateLogin,
@@ -10,6 +10,7 @@ const {
   validateForgotPassword,
   validateResetPassword,
   validateLogout,
+  validateTokenParam,
 } = require('../validators/auth.validator');
 
 const router = express.Router();
@@ -39,7 +40,7 @@ router.post('/login', authRateLimit, validateLogin, AuthController.login);
  * @desc    Refresh access token using refresh token
  * @access  Public
  */
-router.post('/refresh-token', validateRefreshToken, AuthController.refreshToken);
+router.post('/refresh-token', authRateLimit, validateRefreshToken, AuthController.refreshToken);
 
 /**
  * @route   POST /api/v1/auth/logout
@@ -83,32 +84,39 @@ router.patch(
 
 /**
  * @route   GET /api/v1/auth/verify-email/:token
- * @desc    Verify email address
+ * @desc    Verify email address with the token from the emailed link
  * @access  Public
- * @note    Placeholder - Not yet implemented
  */
-router.get('/verify-email/:token', AuthController.verifyEmail);
+router.get('/verify-email/:token', authRateLimit, validateTokenParam, AuthController.verifyEmail);
+
+/**
+ * @route   POST /api/v1/auth/resend-verification
+ * @desc    Email a new verification link to the logged-in user
+ * @access  Private
+ */
+router.post('/resend-verification', emailRateLimit, protect, AuthController.resendVerification);
 
 /**
  * @route   POST /api/v1/auth/forgot-password
- * @desc    Request password reset
+ * @desc    Email a password reset link (same response whether or not the email exists)
  * @access  Public
- * @note    Placeholder - Not yet implemented
  */
 router.post(
   '/forgot-password',
+  emailRateLimit,
   validateForgotPassword,
   AuthController.forgotPassword
 );
 
 /**
  * @route   POST /api/v1/auth/reset-password/:token
- * @desc    Reset password using token
+ * @desc    Reset password using the token from the emailed link; ends all sessions
  * @access  Public
- * @note    Placeholder - Not yet implemented
  */
 router.post(
   '/reset-password/:token',
+  authRateLimit,
+  validateTokenParam,
   validateResetPassword,
   AuthController.resetPassword
 );

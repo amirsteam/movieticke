@@ -7,6 +7,9 @@ process.env.NODE_ENV = 'test';
 process.env.PORT = '0';
 process.env.MONGODB_URI = process.env.MONGO_TEST_URI;
 process.env.JWT_SECRET = 'test-jwt-secret';
+process.env.JWT_REFRESH_SECRET = 'test-jwt-refresh-secret';
+process.env.MAIL_TRANSPORT = 'console'; // MailService keeps an in-memory outbox under NODE_ENV=test
+process.env.CLIENT_URL = 'http://client.test';
 process.env.JWT_ACCESS_EXPIRY = '15m';
 process.env.JWT_REFRESH_EXPIRY = '7d';
 process.env.CORS_ORIGIN = '*';

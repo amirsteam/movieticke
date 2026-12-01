@@ -1,73 +1,88 @@
+const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
 const config = require('../config');
 
 /**
- * JWT Utility Functions
- * Handles token generation, verification, and extraction
+ * JWT utilities.
+ *
+ * Access and refresh tokens are signed with DIFFERENT secrets and carry a `type`
+ * claim, and every token has a unique `jti`, so:
+ * - a refresh token is never accepted where an access token is expected (and vice versa);
+ * - two tokens issued in the same second are still different, so rotation really
+ *   invalidates the previous refresh token.
  */
 
-/**
- * Generate JWT access token
- * @param {string} userId - User ID
- * @returns {string} JWT token
- */
-const generateAccessToken = (userId) => {
-  return jwt.sign({ userId }, config.jwt.secret, {
-    expiresIn: config.jwt.accessTokenExpiry,
+const ALGORITHM = 'HS256';
+const TOKEN_TYPES = { ACCESS: 'access', REFRESH: 'refresh' };
+
+const sign = (userId, type, secret, expiresIn) =>
+  jwt.sign({ userId: String(userId), type }, secret, {
+    algorithm: ALGORITHM,
+    expiresIn,
+    jwtid: crypto.randomUUID(),
   });
-};
 
 /**
- * Generate JWT refresh token
- * @param {string} userId - User ID
- * @returns {string} JWT refresh token
+ * @param {string} userId
+ * @returns {string} access token (short-lived, config.jwt.accessTokenExpiry)
  */
-const generateRefreshToken = (userId) => {
-  return jwt.sign({ userId }, config.jwt.secret, {
-    expiresIn: config.jwt.refreshTokenExpiry,
-  });
-};
+const generateAccessToken = (userId) =>
+  sign(userId, TOKEN_TYPES.ACCESS, config.jwt.secret, config.jwt.accessTokenExpiry);
 
 /**
- * Generate both access and refresh tokens
- * @param {string} userId - User ID
- * @returns {Object} { accessToken, refreshToken }
+ * @param {string} userId
+ * @returns {string} refresh token (config.jwt.refreshTokenExpiry, separate secret)
  */
-const generateTokens = (userId) => {
-  return {
-    accessToken: generateAccessToken(userId),
-    refreshToken: generateRefreshToken(userId),
-  };
-};
+const generateRefreshToken = (userId) =>
+  sign(userId, TOKEN_TYPES.REFRESH, config.jwt.refreshSecret, config.jwt.refreshTokenExpiry);
 
 /**
- * Verify JWT token
- * @param {string} token - JWT token to verify
- * @returns {Object} Decoded token payload
- * @throws {Error} If token is invalid or expired
+ * @param {string} userId
+ * @returns {{accessToken: string, refreshToken: string}}
  */
-const verifyToken = (token) => {
+const generateTokens = (userId) => ({
+  accessToken: generateAccessToken(userId),
+  refreshToken: generateRefreshToken(userId),
+});
+
+const verify = (token, secret, expectedType) => {
+  let decoded;
   try {
-    return jwt.verify(token, config.jwt.secret);
+    decoded = jwt.verify(token, secret, { algorithms: [ALGORITHM] });
   } catch (error) {
     if (error.name === 'TokenExpiredError') {
       throw new Error('Token has expired');
     }
-    if (error.name === 'JsonWebTokenError') {
-      throw new Error('Invalid token');
-    }
-    throw error;
+    throw new Error('Invalid token');
   }
+  if (decoded.type !== expectedType) {
+    throw new Error('Invalid token');
+  }
+  return decoded;
 };
+
+/**
+ * Verify an access token (signature, expiry and `type: 'access'`).
+ * @param {string} token
+ * @returns {Object} decoded payload ({ userId, type, iat, exp, jti })
+ * @throws {Error} 'Token has expired' or 'Invalid token'
+ */
+const verifyAccessToken = (token) => verify(token, config.jwt.secret, TOKEN_TYPES.ACCESS);
+
+/**
+ * Verify a refresh token (signature, expiry and `type: 'refresh'`).
+ * @param {string} token
+ * @returns {Object} decoded payload
+ * @throws {Error} 'Token has expired' or 'Invalid token'
+ */
+const verifyRefreshToken = (token) => verify(token, config.jwt.refreshSecret, TOKEN_TYPES.REFRESH);
 
 /**
  * Decode token without verification (for debugging)
  * @param {string} token - JWT token
  * @returns {Object} Decoded token
  */
-const decodeToken = (token) => {
-  return jwt.decode(token);
-};
+const decodeToken = (token) => jwt.decode(token);
 
 /**
  * Extract token from Authorization header
@@ -88,45 +103,24 @@ const extractTokenFromHeader = (authHeader) => {
 };
 
 /**
- * Check if token is expired
- * @param {string} token - JWT token
- * @returns {boolean} True if expired
- */
-const isTokenExpired = (token) => {
-  try {
-    const decoded = jwt.decode(token);
-    if (!decoded || !decoded.exp) return true;
-
-    const currentTime = Math.floor(Date.now() / 1000);
-    return decoded.exp < currentTime;
-  } catch (error) {
-    return true;
-  }
-};
-
-/**
- * Get token expiration time
+ * Get token expiration time from its `exp` claim
  * @param {string} token - JWT token
  * @returns {Date|null} Expiration date or null
  */
 const getTokenExpiration = (token) => {
-  try {
-    const decoded = jwt.decode(token);
-    if (!decoded || !decoded.exp) return null;
-
-    return new Date(decoded.exp * 1000);
-  } catch (error) {
-    return null;
-  }
+  const decoded = jwt.decode(token);
+  if (!decoded || !decoded.exp) return null;
+  return new Date(decoded.exp * 1000);
 };
 
 module.exports = {
+  TOKEN_TYPES,
   generateAccessToken,
   generateRefreshToken,
   generateTokens,
-  verifyToken,
+  verifyAccessToken,
+  verifyRefreshToken,
   decodeToken,
   extractTokenFromHeader,
-  isTokenExpired,
   getTokenExpiration,
 };

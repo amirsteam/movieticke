@@ -120,7 +120,7 @@ const changePassword = asyncHandler(async (req, res) => {
 });
 
 /**
- * Verify email (placeholder)
+ * Verify email with the token from the emailed link
  * @route GET /api/v1/auth/verify-email/:token
  * @access Public
  */
@@ -133,7 +133,18 @@ const verifyEmail = asyncHandler(async (req, res) => {
 });
 
 /**
- * Request password reset (placeholder)
+ * Send a new email verification link to the logged-in user
+ * @route POST /api/v1/auth/resend-verification
+ * @access Private
+ */
+const resendVerification = asyncHandler(async (req, res) => {
+  await AuthService.resendVerification(req.user._id);
+
+  sendSuccess(res, null, 'Verification email sent');
+});
+
+/**
+ * Request password reset. The response is the same whether or not the email is registered.
  * @route POST /api/v1/auth/forgot-password
  * @access Public
  */
@@ -145,12 +156,12 @@ const forgotPassword = asyncHandler(async (req, res) => {
   sendSuccess(
     res,
     null,
-    'Password reset link has been sent to your email'
+    'If an account exists for this email, a password reset link has been sent'
   );
 });
 
 /**
- * Reset password (placeholder)
+ * Reset password with the token from the emailed link; ends all sessions
  * @route POST /api/v1/auth/reset-password/:token
  * @access Public
  */
@@ -173,6 +184,7 @@ module.exports = {
   updateProfile,
   changePassword,
   verifyEmail,
+  resendVerification,
   forgotPassword,
   resetPassword,
 };

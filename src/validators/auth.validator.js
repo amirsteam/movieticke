@@ -209,6 +209,18 @@ const logoutSchema = Joi.object({
     }),
 });
 
+/**
+ * One-time link token in the URL (base64url, from utils/crypto randomToken)
+ */
+const tokenParamSchema = Joi.object({
+  token: Joi.string()
+    .pattern(/^[A-Za-z0-9_-]{20,128}$/)
+    .required()
+    .messages({
+      'string.pattern.base': 'Invalid or malformed link token',
+    }),
+});
+
 // Export validation middleware
 module.exports = {
   validateRegister: validate(registerSchema),
@@ -219,4 +231,5 @@ module.exports = {
   validateForgotPassword: validate(forgotPasswordSchema),
   validateResetPassword: validate(resetPasswordSchema),
   validateLogout: validate(logoutSchema),
+  validateTokenParam: validate(tokenParamSchema, 'params'),
 };

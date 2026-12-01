@@ -1,13 +1,26 @@
 const UserRepository = require('../repositories/UserRepository');
+const MailService = require('./MailService');
 const {
   generateTokens,
-  verifyToken,
+  verifyRefreshToken,
+  getTokenExpiration,
 } = require('../utils/jwt');
+const { sha256, randomToken } = require('../utils/crypto');
 const {
   UnauthorizedError,
   BadRequestError,
 } = require('../utils/errors');
 const config = require('../config');
+
+const HOUR = 60 * 60 * 1000;
+const MINUTE = 60 * 1000;
+
+/** Run a mail send without letting a mail failure break (or slow down) the request. */
+const sendInBackground = (promise, what) => {
+  promise.catch((error) => {
+    console.error(`Failed to send ${what} email:`, error.message);
+  });
+};
 
 /**
  * Authentication Service
@@ -15,53 +28,50 @@ const config = require('../config');
  */
 class AuthService {
   /**
-   * Register a new user
+   * Issue an access/refresh token pair and store the refresh token's hash as a session.
+   * The session expiry is the refresh token's own `exp`.
+   * @param {string} userId
+   * @returns {Promise<{accessToken: string, refreshToken: string}>}
+   */
+  async issueSession(userId) {
+    const tokens = generateTokens(userId.toString());
+    await UserRepository.addSession(
+      userId,
+      sha256(tokens.refreshToken),
+      getTokenExpiration(tokens.refreshToken),
+      config.auth.maxSessionsPerUser
+    );
+    return tokens;
+  }
+
+  /**
+   * Register a new customer, start a session and email a verification link
    * @param {Object} userData - User registration data
    * @returns {Promise<Object>} { user, accessToken, refreshToken }
    */
   async register(userData) {
-    // Validate required fields (additional to Joi validation)
     const { email, phone, password, firstName, lastName } = userData;
 
     if (!email || !phone || !password || !firstName || !lastName) {
       throw new BadRequestError('All required fields must be provided');
     }
 
-    // Check if user already exists (repository will throw ConflictError)
+    // Repository throws ConflictError for a taken email or phone
     const user = await UserRepository.createUser({
       email,
       phone,
       password,
       firstName,
       lastName,
-      role: userData.role || 'customer', // Default to customer
+      role: 'customer', // public registration only ever creates customers
       preferredLanguage: userData.preferredLanguage || 'ne',
     });
 
-    // Generate tokens
-    const { accessToken, refreshToken } = generateTokens(user._id.toString());
+    const tokens = await this.issueSession(user._id);
+    await this.startEmailVerification(user);
 
-    // Store refresh token
-    const refreshTokenExpiry = new Date();
-    refreshTokenExpiry.setDate(
-      refreshTokenExpiry.getDate() +
-        parseInt(config.jwt.refreshTokenExpiry.replace('d', ''))
-    );
-
-    await UserRepository.addRefreshToken(
-      user._id,
-      refreshToken,
-      refreshTokenExpiry
-    );
-
-    // Remove password from response
     user.password = undefined;
-
-    return {
-      user,
-      accessToken,
-      refreshToken,
-    };
+    return { user, ...tokens };
   }
 
   /**
@@ -76,80 +86,41 @@ class AuthService {
       throw new BadRequestError('Please provide email/phone and password');
     }
 
-    // Determine if input is email or phone
     const isEmail = emailOrPhone.includes('@');
+    const user = isEmail
+      ? await UserRepository.findByEmailWithPassword(emailOrPhone)
+      : await UserRepository.findByPhoneWithPassword(emailOrPhone);
 
-    // Find user with password
-    let user;
-    if (isEmail) {
-      user = await UserRepository.findByEmailWithPassword(emailOrPhone);
-    } else {
-      user = await UserRepository.findByPhoneWithPassword(emailOrPhone);
-    }
-
-    // Check if user exists
+    // Inactive users are not found (soft delete), so they get the same answer as unknown ones
     if (!user) {
       throw new UnauthorizedError('Invalid credentials');
     }
 
-    // Check if account is locked
     if (user.isLocked) {
       throw new UnauthorizedError(
         'Your account is temporarily locked due to multiple failed login attempts. Please try again later.'
       );
     }
 
-    // Check if account is active
-    if (!user.isActive) {
-      throw new UnauthorizedError(
-        'Your account has been deactivated. Please contact support.'
-      );
-    }
-
-    // Verify password
     const isPasswordCorrect = await user.comparePassword(password);
 
     if (!isPasswordCorrect) {
-      // Increment login attempts
       await user.incLoginAttempts();
-
       throw new UnauthorizedError('Invalid credentials');
     }
 
-    // Reset login attempts on successful login
+    // Also records lastLogin
     await user.resetLoginAttempts();
 
-    // Update last login
-    await UserRepository.updateLastLogin(user._id);
+    const tokens = await this.issueSession(user._id);
 
-    // Generate tokens
-    const { accessToken, refreshToken } = generateTokens(user._id.toString());
-
-    // Store refresh token
-    const refreshTokenExpiry = new Date();
-    refreshTokenExpiry.setDate(
-      refreshTokenExpiry.getDate() +
-        parseInt(config.jwt.refreshTokenExpiry.replace('d', ''))
-    );
-
-    await UserRepository.addRefreshToken(
-      user._id,
-      refreshToken,
-      refreshTokenExpiry
-    );
-
-    // Remove password from response
     user.password = undefined;
-
-    return {
-      user,
-      accessToken,
-      refreshToken,
-    };
+    return { user, ...tokens };
   }
 
   /**
-   * Refresh access token using refresh token
+   * Exchange a refresh token for a new pair. The old refresh token is consumed
+   * atomically, so it works exactly once.
    * @param {string} refreshToken
    * @returns {Promise<Object>} { accessToken, refreshToken }
    */
@@ -158,70 +129,43 @@ class AuthService {
       throw new UnauthorizedError('Refresh token is required');
     }
 
-    // Verify refresh token
     let decoded;
     try {
-      decoded = verifyToken(refreshToken);
+      decoded = verifyRefreshToken(refreshToken);
     } catch (error) {
       throw new UnauthorizedError('Invalid or expired refresh token');
     }
 
-    // Check if refresh token exists in database
-    const isValid = await UserRepository.verifyRefreshToken(
-      decoded.userId,
-      refreshToken
-    );
-
-    if (!isValid) {
+    const user = await UserRepository.findOne({ _id: decoded.userId });
+    if (!user || user.isLocked) {
       throw new UnauthorizedError('Invalid refresh token');
     }
 
-    // Check if user still exists
-    const user = await UserRepository.findById(decoded.userId);
-
-    if (!user) {
-      throw new UnauthorizedError('User no longer exists');
-    }
-
-    if (!user.isActive) {
-      throw new UnauthorizedError('Account is deactivated');
-    }
-
-    // Generate new tokens
-    const { accessToken, refreshToken: newRefreshToken } = generateTokens(
-      user._id.toString()
-    );
-
-    // Remove old refresh token and add new one
-    await UserRepository.removeRefreshToken(user._id, refreshToken);
-
-    const refreshTokenExpiry = new Date();
-    refreshTokenExpiry.setDate(
-      refreshTokenExpiry.getDate() +
-        parseInt(config.jwt.refreshTokenExpiry.replace('d', ''))
-    );
-
-    await UserRepository.addRefreshToken(
+    const tokens = generateTokens(user._id.toString());
+    const rotated = await UserRepository.rotateSession(
       user._id,
-      newRefreshToken,
-      refreshTokenExpiry
+      sha256(refreshToken),
+      sha256(tokens.refreshToken),
+      getTokenExpiration(tokens.refreshToken),
+      config.auth.maxSessionsPerUser
     );
 
-    return {
-      accessToken,
-      refreshToken: newRefreshToken,
-    };
+    if (!rotated) {
+      throw new UnauthorizedError('Invalid refresh token');
+    }
+
+    return tokens;
   }
 
   /**
-   * Logout user (invalidate refresh token)
+   * Logout (end the session of this refresh token)
    * @param {string} userId
-   * @param {string} refreshToken
+   * @param {string} [refreshToken]
    * @returns {Promise<void>}
    */
   async logout(userId, refreshToken) {
     if (refreshToken) {
-      await UserRepository.removeRefreshToken(userId, refreshToken);
+      await UserRepository.removeSession(userId, sha256(refreshToken));
     }
   }
 
@@ -231,44 +175,32 @@ class AuthService {
    * @returns {Promise<void>}
    */
   async logoutAll(userId) {
-    await UserRepository.removeAllRefreshTokens(userId);
+    await UserRepository.removeAllSessions(userId);
   }
 
   /**
-   * Change password
+   * Change password; ends every session
    * @param {string} userId
    * @param {string} currentPassword
    * @param {string} newPassword
    * @returns {Promise<void>}
    */
   async changePassword(userId, currentPassword, newPassword) {
-    // Get user with password
-    const user = await UserRepository.model
-      .findById(userId)
-      .select('+password');
+    const user = await UserRepository.model.findById(userId).select('+password');
 
     if (!user) {
       throw new UnauthorizedError('User not found');
     }
 
-    // Verify current password
-    const isPasswordCorrect = await user.comparePassword(currentPassword);
-
-    if (!isPasswordCorrect) {
+    if (!(await user.comparePassword(currentPassword))) {
       throw new UnauthorizedError('Current password is incorrect');
     }
 
-    // Check if new password is same as current
-    const isSamePassword = await user.comparePassword(newPassword);
-
-    if (isSamePassword) {
+    if (await user.comparePassword(newPassword)) {
       throw new BadRequestError('New password must be different from current password');
     }
 
-    // Update password
     await UserRepository.changePassword(userId, newPassword);
-
-    // Logout from all devices for security
     await this.logoutAll(userId);
   }
 
@@ -278,15 +210,7 @@ class AuthService {
    * @returns {Promise<User>}
    */
   async getCurrentUser(userId) {
-    const user = await UserRepository.findById(userId, {
-      populate: 'preferredCinemas',
-    });
-
-    if (!user) {
-      throw new UnauthorizedError('User not found');
-    }
-
-    return user;
+    return UserRepository.findById(userId, { populate: 'preferredCinemas' });
   }
 
   /**
@@ -299,38 +223,93 @@ class AuthService {
     return UserRepository.updateProfile(userId, updates);
   }
 
+  // =====================================
+  // Email verification
+  // =====================================
+
   /**
-   * Verify email (placeholder for email verification flow)
-   * @param {string} token - Email verification token
-   * @returns {Promise<Object>}
+   * Create a verification token (only its hash is stored) and email the link
+   * @param {User} user
    */
-  async verifyEmail(_token) {
-    // TODO: Implement email verification token logic
-    // For now, this is a placeholder
-    throw new Error('Email verification not yet implemented');
+  async startEmailVerification(user) {
+    const token = randomToken();
+    await UserRepository.setEmailVerificationToken(
+      user._id,
+      sha256(token),
+      new Date(Date.now() + config.auth.emailVerificationTtlHours * HOUR)
+    );
+    sendInBackground(MailService.sendEmailVerification(user, token), 'verification');
   }
 
   /**
-   * Request password reset (placeholder)
+   * Verify an email address with the token from the emailed link
+   * @param {string} token
+   * @returns {Promise<void>}
+   */
+  async verifyEmail(token) {
+    const user = await UserRepository.findByEmailVerificationToken(sha256(token));
+    if (!user) {
+      throw new BadRequestError('Verification link is invalid or has expired');
+    }
+    await UserRepository.verifyEmail(user._id);
+  }
+
+  /**
+   * Send a new verification link to the logged-in user (replaces any previous link)
+   * @param {string} userId
+   * @returns {Promise<void>}
+   */
+  async resendVerification(userId) {
+    const user = await UserRepository.findById(userId);
+    if (user.isEmailVerified) {
+      throw new BadRequestError('Email is already verified');
+    }
+    await this.startEmailVerification(user);
+  }
+
+  // =====================================
+  // Password reset
+  // =====================================
+
+  /**
+   * Email a reset link if an active account has this email. Behaves identically
+   * (same response, no waiting on mail) whether or not it does.
    * @param {string} email
    * @returns {Promise<void>}
    */
-  async requestPasswordReset(_email) {
-    // TODO: Implement password reset token generation and email sending
-    // For now, this is a placeholder
-    throw new Error('Password reset not yet implemented');
+  async requestPasswordReset(email) {
+    const user = await UserRepository.findOne({ email: email.toLowerCase() });
+    if (!user) return;
+
+    const token = randomToken();
+    await UserRepository.setPasswordResetToken(
+      user._id,
+      sha256(token),
+      new Date(Date.now() + config.auth.passwordResetTtlMinutes * MINUTE)
+    );
+    sendInBackground(MailService.sendPasswordReset(user, token), 'password reset');
   }
 
   /**
-   * Reset password using token (placeholder)
+   * Set a new password with a reset token. Consumes the token, clears a login lock
+   * and ends every session.
    * @param {string} token
    * @param {string} newPassword
    * @returns {Promise<void>}
    */
-  async resetPassword(_token, _newPassword) {
-    // TODO: Implement password reset verification and update
-    // For now, this is a placeholder
-    throw new Error('Password reset not yet implemented');
+  async resetPassword(token, newPassword) {
+    const user = await UserRepository.findByPasswordResetToken(sha256(token));
+    if (!user) {
+      throw new BadRequestError('Reset link is invalid or has expired');
+    }
+
+    user.password = newPassword; // hashed by the pre-save hook, which sets passwordChangedAt
+    user.passwordResetToken = undefined;
+    user.passwordResetExpires = undefined;
+    user.loginAttempts = 0;
+    user.lockUntil = undefined;
+    await user.save();
+    await this.logoutAll(user._id);
   }
 }
 

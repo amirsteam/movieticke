@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const softDelete = require('./plugins/softDelete');
 
 /**
  * Movie Schema
@@ -269,13 +270,8 @@ movieSchema.pre('save', function (next) {
   next();
 });
 
-// Default query: only active movies
-movieSchema.pre(/^find/, function (next) {
-  if (!this.getOptions().includeInactive) {
-    this.find({ isActive: { $ne: false } });
-  }
-  next();
-});
+// Soft delete: find*/countDocuments hide inactive movies unless { includeInactive: true }
+movieSchema.plugin(softDelete);
 
 // =====================================
 // Instance Methods

@@ -34,7 +34,7 @@ src/
 - **Database**: MongoDB with Mongoose ODM
 - **Validation**: Joi
 - **Security**: Helmet, CORS, Rate Limiting
-- **Authentication**: JWT (to be implemented)
+- **Authentication**: JWT access + rotating refresh tokens (see docs/AUTH_API.md)
 
 ## 🚀 Getting Started
 
@@ -63,7 +63,8 @@ src/
    ```
    Edit `.env` and configure your settings:
    - `MONGODB_URI`: Your MongoDB connection string
-   - `JWT_SECRET`: Strong secret key for JWT tokens
+   - `JWT_SECRET` and `JWT_REFRESH_SECRET`: two different strong secrets (access and refresh tokens)
+   - `MAIL_TRANSPORT`/`SMTP_*` and `CLIENT_URL` for verification and password-reset emails
    - Other configurations as needed
 
 4. **Start the server**
@@ -157,8 +158,8 @@ The following modules will be implemented:
 
 - ✅ Backend scaffold
 - ✅ Database schema design
-- ⏳ Authentication & Authorization (JWT)
-- ⏳ User Management
+- ✅ Authentication & Authorization (JWT)
+- ✅ User Management (admin, audit log)
 - ⏳ Movie Management
 - ⏳ Cinema/Theater Management
 - ⏳ Showtime Scheduling

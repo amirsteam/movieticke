@@ -11,6 +11,7 @@ const Hall = require('./Hall.model');
 const Show = require('./Show.model');
 const Booking = require('./Booking.model');
 const Payment = require('./Payment.model');
+const AuditLog = require('./AuditLog.model');
 
 module.exports = {
   User,
@@ -20,4 +21,5 @@ module.exports = {
   Show,
   Booking,
   Payment,
+  AuditLog,
 };

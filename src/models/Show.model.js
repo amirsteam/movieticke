@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const softDelete = require('./plugins/softDelete');
 const { ValidationError } = require('../utils/errors');
 
 /**
@@ -410,13 +411,8 @@ showSchema.pre('validate', function () {
   }
 });
 
-// Soft delete: hide inactive shows unless the query sets { includeInactive: true }
-showSchema.pre(/^find/, function (next) {
-  if (!this.getOptions().includeInactive) {
-    this.find({ isActive: { $ne: false } });
-  }
-  next();
-});
+// Soft delete: find*/countDocuments hide inactive shows unless { includeInactive: true }
+showSchema.plugin(softDelete);
 
 // =====================================
 // Instance Methods

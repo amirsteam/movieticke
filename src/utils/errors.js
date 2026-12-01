@@ -7,11 +7,19 @@
  * Base Application Error
  */
 class AppError extends Error {
-  constructor(message, statusCode, isOperational = true) {
+  /**
+   * @param {string} message - safe to show to the client
+   * @param {number} statusCode
+   * @param {boolean} [isOperational=true] - false: a bug; answered as a generic 500
+   * @param {Array<{field: string, message: string}>} [errors] - per-field details
+   */
+  constructor(message, statusCode, isOperational = true, errors) {
     super(message);
+    this.name = this.constructor.name;
     this.statusCode = statusCode;
     this.isOperational = isOperational;
     this.status = `${statusCode}`.startsWith('4') ? 'fail' : 'error';
+    if (errors) this.errors = errors;
     Error.captureStackTrace(this, this.constructor);
   }
 }

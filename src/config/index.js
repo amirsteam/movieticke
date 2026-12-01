@@ -11,6 +11,7 @@ const requiredEnvVars = [
   'PORT',
   'MONGODB_URI',
   'JWT_SECRET',
+  'JWT_REFRESH_SECRET',
 ];
 
 /**
@@ -25,6 +26,14 @@ const validateEnv = () => {
       `Missing required environment variables: ${missing.join(', ')}\n` +
       'Please check your .env file'
     );
+  }
+
+  if (process.env.JWT_SECRET === process.env.JWT_REFRESH_SECRET) {
+    throw new Error('JWT_REFRESH_SECRET must be different from JWT_SECRET');
+  }
+
+  if (process.env.MAIL_TRANSPORT === 'smtp' && !process.env.SMTP_HOST) {
+    throw new Error('SMTP_HOST is required when MAIL_TRANSPORT=smtp');
   }
 };
 
@@ -47,8 +56,32 @@ const config = {
   // JWT
   jwt: {
     secret: process.env.JWT_SECRET,
+    refreshSecret: process.env.JWT_REFRESH_SECRET,
     accessTokenExpiry: process.env.JWT_ACCESS_EXPIRY || '15m',
     refreshTokenExpiry: process.env.JWT_REFRESH_EXPIRY || '7d',
+  },
+
+  // Sessions and one-time links
+  auth: {
+    maxSessionsPerUser: parseInt(process.env.MAX_SESSIONS_PER_USER, 10) || 5,
+    emailVerificationTtlHours: parseInt(process.env.EMAIL_VERIFICATION_TTL_HOURS, 10) || 24,
+    passwordResetTtlMinutes: parseInt(process.env.PASSWORD_RESET_TTL_MINUTES, 10) || 60,
+  },
+
+  // Base URL of the client app; email links point at <clientUrl>/verify-email/<token> etc.
+  clientUrl: (process.env.CLIENT_URL || 'http://localhost:3000').replace(/\/$/, ''),
+
+  // Outgoing email: 'console' (logs; keeps an in-memory outbox under NODE_ENV=test) or 'smtp'
+  mail: {
+    transport: process.env.MAIL_TRANSPORT || 'console',
+    from: process.env.MAIL_FROM || 'Nepali Cinema <no-reply@localhost>',
+    smtp: {
+      host: process.env.SMTP_HOST,
+      port: parseInt(process.env.SMTP_PORT, 10) || 587,
+      secure: process.env.SMTP_SECURE === 'true',
+      user: process.env.SMTP_USER,
+      pass: process.env.SMTP_PASS,
+    },
   },
 
   // CORS

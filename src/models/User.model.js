@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const softDelete = require('./plugins/softDelete');
 const bcrypt = require('bcryptjs');
 
 /**
@@ -15,6 +16,15 @@ const bcrypt = require('bcryptjs');
  * - Profile updates shouldn't affect bookings
  * - Enables efficient user management
  */
+
+const SENSITIVE_FIELDS = [
+  'password',
+  'refreshTokens',
+  'passwordResetToken',
+  'passwordResetExpires',
+  'emailVerificationToken',
+  'emailVerificationExpires',
+];
 
 const userSchema = new mongoose.Schema(
   {
@@ -55,8 +65,11 @@ const userSchema = new mongoose.Schema(
       select: false, // Don't return password in queries by default
     },
     passwordChangedAt: Date,
-    passwordResetToken: String,
-    passwordResetExpires: Date,
+    // One-time link tokens: only the SHA-256 hash is stored, never the token itself.
+    passwordResetToken: { type: String, select: false },
+    passwordResetExpires: { type: Date, select: false },
+    emailVerificationToken: { type: String, select: false },
+    emailVerificationExpires: { type: Date, select: false },
 
     // Role & Status
     role: {
@@ -101,14 +114,19 @@ const userSchema = new mongoose.Schema(
       },
     ],
 
-    // Session Management
-    refreshTokens: [
-      {
-        token: String,
-        createdAt: { type: Date, default: Date.now },
-        expiresAt: Date,
-      },
-    ],
+    // Session Management: one entry per active refresh token (SHA-256 hash, never the
+    // token). Hidden from queries unless selected with '+refreshTokens'.
+    refreshTokens: {
+      type: [
+        {
+          _id: false,
+          tokenHash: { type: String, required: true },
+          createdAt: { type: Date, default: Date.now },
+          expiresAt: { type: Date, required: true },
+        },
+      ],
+      select: false,
+    },
 
     // Metadata
     lastLogin: Date,
@@ -120,7 +138,14 @@ const userSchema = new mongoose.Schema(
   },
   {
     timestamps: true, // Adds createdAt and updatedAt
-    toJSON: { virtuals: true },
+    toJSON: {
+      virtuals: true,
+      // Defense in depth: never serialize secrets, even when they were selected.
+      transform: (doc, ret) => {
+        SENSITIVE_FIELDS.forEach((field) => delete ret[field]);
+        return ret;
+      },
+    },
     toObject: { virtuals: true },
   }
 );
@@ -172,15 +197,8 @@ userSchema.pre('save', async function (next) {
   next();
 });
 
-// Update lastLogin on specific queries
-userSchema.pre(/^find/, function (next) {
-  // Only select active users by default
-  // This can be overridden with explicit queries
-  if (!this.getOptions().includeInactive) {
-    this.find({ isActive: { $ne: false } });
-  }
-  next();
-});
+// Soft delete: find*/countDocuments hide inactive users unless { includeInactive: true }
+userSchema.plugin(softDelete);
 
 // =====================================
 // Instance Methods

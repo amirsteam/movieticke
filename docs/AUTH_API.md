@@ -1,46 +1,97 @@
-# Authentication API Documentation
+# Authentication and Admin API
 
-## Overview
-
-Complete JWT-based authentication system with role-based access control (RBAC).
+JWT authentication with refresh-token sessions, email verification, password reset, role-based access control, and admin user management with an audit log.
 
 **Base URL:** `http://localhost:5000/api/v1`
 
----
+## Contents
 
-## 🔐 Security Features
-
-- ✅ **JWT Tokens**: Access token (15min) + Refresh token (7 days)
-- ✅ **Password Hashing**: bcrypt with cost factor 12
-- ✅ **Account Locking**: 5 failed attempts → 2 hours lock
-- ✅ **Rate Limiting**: 5 login attempts per 15 minutes
-- ✅ **Role-Based Access**: customer, admin, cinema_manager
-- ✅ **Token Refresh**: Seamless token renewal
-- ✅ **Multi-Device Logout**: Invalidate all sessions
-
----
-
-## 📋 Table of Contents
-
-1. [Authentication Endpoints](#authentication-endpoints)
-2. [Protected Endpoints](#protected-endpoints)
-3. [Admin Endpoints](#admin-endpoints)
-4. [Error Responses](#error-responses)
-5. [Testing Guide](#testing-guide)
+1. [Conventions](#conventions)
+2. [Tokens and sessions](#tokens-and-sessions)
+3. [Auth endpoints](#auth-endpoints)
+4. [Email verification and password reset](#email-verification-and-password-reset)
+5. [Admin endpoints](#admin-endpoints)
+6. [Rate limits](#rate-limits)
+7. [Configuration](#configuration)
+8. [Testing with cURL](#testing-with-curl)
 
 ---
 
-## Authentication Endpoints
+## Conventions
 
-### 1. Register User
+### Success body
 
-Create a new user account.
+```json
+{ "success": true, "message": "Login successful", "data": { } }
+```
 
-**Endpoint:** `POST /auth/register`
+Paginated lists put the items in `data` and add `pagination`:
 
-**Access:** Public
+```json
+{
+  "success": true,
+  "message": "Users retrieved successfully",
+  "data": [ { } ],
+  "pagination": { "page": 1, "limit": 10, "total": 42, "totalPages": 5, "hasNextPage": true, "hasPrevPage": false }
+}
+```
 
-**Request Body:**
+### Error body
+
+Same shape in every environment; development also adds `stack`.
+
+```json
+{
+  "success": false,
+  "message": "Validation failed",
+  "errors": [{ "field": "email", "message": "Please provide a valid email address" }]
+}
+```
+
+`errors` is present for validation failures (Joi and Mongoose).
+
+| Status | When |
+| --- | --- |
+| 400 | Bad request: malformed JSON, invalid/expired one-time link, business rule (e.g. new password equals the old one, admin acting on own account) |
+| 401 | Not logged in, bad credentials, invalid/expired/wrong-type token, deactivated or locked account |
+| 403 | Logged in but the role is not allowed |
+| 404 | Resource or route not found |
+| 409 | Conflict: email/phone already registered, last active admin |
+| 413 | Request body too large (limit 10 MB) |
+| 422 | Validation failed (see `errors`) |
+| 429 | Rate limit exceeded |
+| 500 | Unexpected server error (generic message outside development) |
+
+**Query strings** are parsed flat: `?role[$ne]=x` is the literal key `role[$ne]`, never an object, and unknown keys are dropped by validation.
+
+---
+
+## Tokens and sessions
+
+| | Access token | Refresh token |
+| --- | --- | --- |
+| Lifetime | `JWT_ACCESS_EXPIRY` (15m) | `JWT_REFRESH_EXPIRY` (7d) |
+| Signed with | `JWT_SECRET` | `JWT_REFRESH_SECRET` (must differ) |
+| `type` claim | `access` | `refresh` |
+| Used for | `Authorization: Bearer <token>` on protected routes | `POST /auth/refresh-token` only |
+
+- Both carry `{ userId, type, iat, exp, jti }`. A refresh token is rejected as an access token and vice versa.
+- Each refresh token is a **session**. The server stores only its SHA-256 hash with the token's own expiry. Sessions are never returned in any response.
+- At most `MAX_SESSIONS_PER_USER` (5) sessions per user; a new login drops the oldest, and expired ones are pruned.
+- `POST /auth/refresh-token` **rotates**: the old refresh token is consumed atomically and works exactly once. Two parallel refreshes with the same token: one gets new tokens, the other 401.
+- Changing or resetting the password, deactivation by an admin, and `logout-all` end every session. Access tokens issued before a password change are rejected.
+- Access tokens are not revocable before they expire (15 minutes), except through deactivation or a password change, which `protect` checks on every request.
+
+**Client flow:** call the API with the access token → on 401, call `/auth/refresh-token` once → retry with the new access token → if refresh also fails, log in again. Keep the refresh token out of reach of scripts (e.g. an HttpOnly cookie set by your BFF, or secure storage on mobile).
+
+---
+
+## Auth endpoints
+
+### POST /auth/register
+
+Public. Creates a **customer** (other roles can only be created by an admin), starts a session, and emails a verification link.
+
 ```json
 {
   "firstName": "Ram",
@@ -53,626 +104,238 @@ Create a new user account.
 }
 ```
 
-**Validation Rules:**
-- `firstName`: 2-50 characters, required
-- `lastName`: 2-50 characters, required
-- `email`: Valid email, unique, required
-- `phone`: Nepali format `(98|97)XXXXXXXX`, unique, required
-- `password`: Min 8 chars, uppercase, lowercase, number, required
-- `confirmPassword`: Must match password
-- `preferredLanguage`: "en" or "ne", default "ne"
+Rules: names 2–50 chars; valid email; phone `(98|97)XXXXXXXX`; password ≥ 8 chars with upper, lower and a digit; `preferredLanguage` `en`|`ne` (default `ne`). Sending `role` other than `customer` is a 422.
 
-**Success Response (201):**
+**201** `data: { user, accessToken, refreshToken }`. **409** email or phone already registered. **422** validation.
+
+### POST /auth/login
+
+Public, rate limited. `emailOrPhone` is an email (case-insensitive) or a phone number.
+
 ```json
-{
-  "success": true,
-  "message": "Registration successful",
-  "data": {
-    "user": {
-      "_id": "65a1b2c3d4e5f6g7h8i9j0k1",
-      "firstName": "Ram",
-      "lastName": "Bahadur",
-      "email": "ram@example.com",
-      "phone": "9841234567",
-      "role": "customer",
-      "isActive": true,
-      "isEmailVerified": false,
-      "isPhoneVerified": false,
-      "preferredLanguage": "ne",
-      "createdAt": "2026-01-19T10:30:00.000Z"
-    },
-    "accessToken": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
-    "refreshToken": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
-  }
-}
+{ "emailOrPhone": "ram@example.com", "password": "Password123" }
 ```
 
-**Error Responses:**
-- `409 Conflict`: Email or phone already registered
-- `422 Validation Error`: Invalid input data
+**200** `data: { user, accessToken, refreshToken }`.
+**401** `Invalid credentials` (same message for an unknown user, a wrong password, and a deactivated account), or a lock message after 5 failed attempts (locked for 2 hours; an admin can unlock with `PATCH /admin/users/:id/activate`).
+
+### POST /auth/refresh-token
+
+Public, rate limited.
+
+```json
+{ "refreshToken": "eyJ..." }
+```
+
+**200** `data: { accessToken, refreshToken }` (use the new refresh token from now on). **401** invalid, expired, already used, logged out, or the user is deactivated/locked. **422** missing.
+
+### POST /auth/logout
+
+Bearer token. Ends the session of the given refresh token (optional body).
+
+```json
+{ "refreshToken": "eyJ..." }
+```
+
+**200** `data: null`.
+
+### POST /auth/logout-all
+
+Bearer token. Ends every session of the user. **200**.
+
+### GET /auth/me
+
+Bearer token. **200** `data: { user }` (with `fullName`, `preferredCinemas` populated). Never includes the password, sessions or one-time tokens.
+
+### PATCH /auth/me
+
+Bearer token. Updates `firstName`, `lastName`, `dateOfBirth` (ISO date), `gender` (`male`|`female`|`other`|`prefer_not_to_say`), `avatar` (URL), `preferredLanguage`, `preferredCinemas` (ids). Other fields are ignored. **200** `data: { user }`. **422** invalid value.
+
+### PATCH /auth/change-password
+
+Bearer token.
+
+```json
+{ "currentPassword": "Password123", "newPassword": "NewPassword456", "confirmNewPassword": "NewPassword456" }
+```
+
+**200**, then every session ends: log in again. **401** current password wrong. **400** new password equals the current one. **422** validation.
 
 ---
 
-### 2. Login
+## Email verification and password reset
 
-Authenticate user and receive tokens.
+Links are sent by email and point at the client app: `<CLIENT_URL>/verify-email/<token>` and `<CLIENT_URL>/reset-password/<token>`. The client calls the API with the token. Tokens are random (256-bit), single-use, and stored only as SHA-256 hashes.
 
-**Endpoint:** `POST /auth/login`
+### GET /auth/verify-email/:token
 
-**Access:** Public (Rate limited: 5 requests/15min)
+Public, rate limited. Marks the email verified and consumes the token. Links expire after `EMAIL_VERIFICATION_TTL_HOURS` (24).
 
-**Request Body:**
+**200**. **400** `Verification link is invalid or has expired`. **422** malformed token.
+
+### POST /auth/resend-verification
+
+Bearer token, email rate limit. Sends a new link; earlier links stop working. **200**. **400** already verified.
+
+### POST /auth/forgot-password
+
+Public, email rate limit.
+
 ```json
-{
-  "emailOrPhone": "ram@example.com",
-  "password": "Password123"
-}
+{ "email": "ram@example.com" }
 ```
 
-**Alternative (Phone Login):**
+Always **200** with the same body, whether or not an active account has this email (only then is a link sent). Links expire after `PASSWORD_RESET_TTL_MINUTES` (60).
+
+### POST /auth/reset-password/:token
+
+Public, rate limited.
+
 ```json
-{
-  "emailOrPhone": "9841234567",
-  "password": "Password123"
-}
+{ "password": "NewPassword456", "confirmPassword": "NewPassword456" }
 ```
 
-**Success Response (200):**
-```json
-{
-  "success": true,
-  "message": "Login successful",
-  "data": {
-    "user": {
-      "_id": "65a1b2c3d4e5f6g7h8i9j0k1",
-      "firstName": "Ram",
-      "lastName": "Bahadur",
-      "email": "ram@example.com",
-      "phone": "9841234567",
-      "role": "customer",
-      "lastLogin": "2026-01-19T10:35:00.000Z"
-    },
-    "accessToken": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
-    "refreshToken": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
-  }
-}
-```
-
-**Error Responses:**
-- `401 Unauthorized`: Invalid credentials
-- `401 Unauthorized`: Account locked (after 5 failed attempts)
-- `401 Unauthorized`: Account deactivated
-- `429 Too Many Requests`: Rate limit exceeded
+**200**: password changed, the token consumed, a login lock cleared, and every session ended. **400** invalid or expired link. **422** validation.
 
 ---
 
-### 3. Refresh Token
+## Admin endpoints
 
-Obtain new access token using refresh token.
+All under `/admin`, require a Bearer token of a user with role `admin`, and are sent with `Cache-Control: no-store`. **401** without a token, **403** for other roles. Ids are validated (**422** malformed, **404** unknown). Admin views include inactive users.
 
-**Endpoint:** `POST /auth/refresh-token`
+Every change below is recorded in the audit log with the acting admin, IP and user agent.
 
-**Access:** Public
+**Safety rules:** an admin cannot deactivate themselves or change their own role, and the last active admin can never be deactivated or demoted (**409**), including when two admins act on each other at the same time.
 
-**Request Body:**
+### GET /admin/dashboard
+
+**200** `data: { statistics: [ { "_id": "customer", "count": 1250, "active": 1180 }, ... ] }`, one entry per role that has users, sorted by role.
+
+### GET /admin/users
+
+Query: `page` (≥1, default 1), `limit` (1–100, default 10), `role` (`customer`|`admin`|`cinema_manager`), `isActive` (`true`|`false`). Newest first. **200** paginated. **422** invalid query.
+
+### GET /admin/users/search
+
+Query: `q` (1–100 chars, required; matched literally and case-insensitively against first name, last name and email), `limit` (1–50, default 20). **200** `data: { users }`.
+
+### GET /admin/users/:id
+
+**200** `data: { user }`.
+
+### POST /admin/users
+
+Creates an `admin` or `cinema_manager`. Same fields and rules as registration (no `confirmPassword`), plus `role`.
+
 ```json
 {
-  "refreshToken": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
+  "firstName": "Hari",
+  "lastName": "Manager",
+  "email": "hari@example.com",
+  "phone": "9811111111",
+  "password": "Password123",
+  "role": "cinema_manager"
 }
 ```
 
-**Success Response (200):**
+**201** `data: { user }`. **409** email/phone taken. **422** validation (including `role: customer`). Audit action `user.create`.
+
+### PATCH /admin/users/:id/role
+
+```json
+{ "role": "cinema_manager" }
+```
+
+**200** `data: { user }`. Takes effect on the user's next request. **400** own account. **409** last active admin. Audit action `user.role_change` with `{ role: { from, to } }`.
+
+### PATCH /admin/users/:id/deactivate
+
+Deactivates the user and ends all their sessions; their access tokens stop working immediately. Idempotent. **200** `data: { user }`. **400** own account. **409** last active admin. Audit action `user.deactivate`.
+
+### PATCH /admin/users/:id/activate
+
+Reactivates a user and clears a login lock. Idempotent. **200** `data: { user }`. Audit action `user.activate`.
+
+### GET /admin/audit-logs
+
+Query: `page`, `limit`, `action` (`user.create`|`user.role_change`|`user.deactivate`|`user.activate`), `actor` (user id), `target` (user id). Newest first; `actor` populated with name, email and role. **200** paginated.
+
 ```json
 {
-  "success": true,
-  "message": "Token refreshed successfully",
-  "data": {
-    "accessToken": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
-    "refreshToken": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
-  }
-}
-```
-
-**Error Responses:**
-- `401 Unauthorized`: Invalid or expired refresh token
-
----
-
-## Protected Endpoints
-
-All protected endpoints require `Authorization` header:
-```
-Authorization: Bearer <accessToken>
-```
-
-### 4. Get Current User
-
-Retrieve authenticated user's profile.
-
-**Endpoint:** `GET /auth/me`
-
-**Access:** Private
-
-**Headers:**
-```
-Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
-```
-
-**Success Response (200):**
-```json
-{
-  "success": true,
-  "message": "User profile retrieved successfully",
-  "data": {
-    "user": {
-      "_id": "65a1b2c3d4e5f6g7h8i9j0k1",
-      "firstName": "Ram",
-      "lastName": "Bahadur",
-      "fullName": "Ram Bahadur",
-      "email": "ram@example.com",
-      "phone": "9841234567",
-      "role": "customer",
-      "isActive": true,
-      "isEmailVerified": false,
-      "preferredLanguage": "ne",
-      "preferredCinemas": [],
-      "lastLogin": "2026-01-19T10:35:00.000Z",
-      "createdAt": "2026-01-19T10:30:00.000Z"
-    }
-  }
-}
-```
-
----
-
-### 5. Update Profile
-
-Update user profile information.
-
-**Endpoint:** `PATCH /auth/me`
-
-**Access:** Private
-
-**Request Body:**
-```json
-{
-  "firstName": "Ram Kumar",
-  "dateOfBirth": "1995-05-15",
-  "gender": "male",
-  "preferredLanguage": "en"
-}
-```
-
-**Allowed Fields:**
-- `firstName`, `lastName`
-- `dateOfBirth`, `gender`
-- `avatar` (URL)
-- `preferredLanguage`
-- `preferredCinemas` (array of cinema IDs)
-
-**Success Response (200):**
-```json
-{
-  "success": true,
-  "message": "Profile updated successfully",
-  "data": {
-    "user": {
-      "_id": "65a1b2c3d4e5f6g7h8i9j0k1",
-      "firstName": "Ram Kumar",
-      "gender": "male",
-      "dateOfBirth": "1995-05-15T00:00:00.000Z"
-    }
-  }
+  "_id": "...",
+  "actor": { "_id": "...", "firstName": "Sita", "lastName": "Admin", "email": "sita@example.com", "role": "admin" },
+  "actorRole": "admin",
+  "action": "user.role_change",
+  "targetType": "User",
+  "target": "...",
+  "changes": { "role": { "from": "customer", "to": "cinema_manager" } },
+  "ip": "::1",
+  "userAgent": "curl/8.5.0",
+  "createdAt": "2026-12-01T10:30:00.000Z"
 }
 ```
 
 ---
 
-### 6. Change Password
+## Rate limits
 
-Change user password.
+Per IP, all disabled under `NODE_ENV=test`.
 
-**Endpoint:** `PATCH /auth/change-password`
-
-**Access:** Private
-
-**Request Body:**
-```json
-{
-  "currentPassword": "Password123",
-  "newPassword": "NewPassword456",
-  "confirmNewPassword": "NewPassword456"
-}
-```
-
-**Success Response (200):**
-```json
-{
-  "success": true,
-  "message": "Password changed successfully. Please log in again with your new password.",
-  "data": null
-}
-```
-
-**Note:** All sessions are invalidated after password change. User must log in again.
+| Limit | Applies to | Rule |
+| --- | --- | --- |
+| General | every `/api` route | `RATE_LIMIT_MAX_REQUESTS` (100) per `RATE_LIMIT_WINDOW_MS` (15 min) |
+| Failed attempts | login, refresh-token, verify-email, reset-password | 5 failed requests per 15 min (successful ones don't count) |
+| Email | forgot-password, resend-verification | 5 requests per hour |
 
 ---
 
-### 7. Logout
+## Configuration
 
-Invalidate refresh token.
+| Variable | Default | Notes |
+| --- | --- | --- |
+| `JWT_SECRET` | required | access tokens |
+| `JWT_REFRESH_SECRET` | required | refresh tokens; must differ from `JWT_SECRET` |
+| `JWT_ACCESS_EXPIRY` / `JWT_REFRESH_EXPIRY` | `15m` / `7d` | any `jsonwebtoken` timespan |
+| `MAX_SESSIONS_PER_USER` | 5 | |
+| `EMAIL_VERIFICATION_TTL_HOURS` | 24 | |
+| `PASSWORD_RESET_TTL_MINUTES` | 60 | |
+| `CLIENT_URL` | `http://localhost:3000` | base of emailed links |
+| `MAIL_TRANSPORT` | `console` | `console` logs mail (in tests it is kept in memory); `smtp` sends it |
+| `MAIL_FROM` | `Nepali Cinema <no-reply@localhost>` | |
+| `SMTP_HOST`, `SMTP_PORT` (587), `SMTP_SECURE` (false), `SMTP_USER`, `SMTP_PASS` | | `SMTP_HOST` required when `MAIL_TRANSPORT=smtp` |
 
-**Endpoint:** `POST /auth/logout`
-
-**Access:** Private
-
-**Request Body:**
-```json
-{
-  "refreshToken": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
-}
-```
-
-**Success Response (200):**
-```json
-{
-  "success": true,
-  "message": "Logout successful",
-  "data": null
-}
-```
+Mail is sent in the background: a mail failure is logged and does not fail the request.
 
 ---
 
-### 8. Logout All Devices
-
-Invalidate all refresh tokens.
-
-**Endpoint:** `POST /auth/logout-all`
-
-**Access:** Private
-
-**Success Response (200):**
-```json
-{
-  "success": true,
-  "message": "Logged out from all devices",
-  "data": null
-}
-```
-
----
-
-## Admin Endpoints
-
-All admin endpoints require `admin` role.
-
-**Base Path:** `/api/v1/admin`
-
-### 9. Admin Dashboard
-
-Get system statistics.
-
-**Endpoint:** `GET /admin/dashboard`
-
-**Access:** Private (Admin only)
-
-**Success Response (200):**
-```json
-{
-  "success": true,
-  "message": "Admin dashboard data retrieved successfully",
-  "data": {
-    "statistics": [
-      { "_id": "customer", "count": 1250, "active": 1180 },
-      { "_id": "admin", "count": 5, "active": 5 },
-      { "_id": "cinema_manager", "count": 15, "active": 14 }
-    ],
-    "message": "Welcome to the admin dashboard"
-  }
-}
-```
-
----
-
-### 10. Get All Users
-
-List all users with pagination.
-
-**Endpoint:** `GET /admin/users`
-
-**Access:** Private (Admin only)
-
-**Query Parameters:**
-- `page`: Page number (default: 1)
-- `limit`: Items per page (default: 10)
-- `role`: Filter by role (customer, admin, cinema_manager)
-- `isActive`: Filter by status (true, false)
-
-**Example:**
-```
-GET /admin/users?page=1&limit=20&role=customer&isActive=true
-```
-
-**Success Response (200):**
-```json
-{
-  "success": true,
-  "message": "Users retrieved successfully",
-  "data": {
-    "data": [
-      {
-        "_id": "65a1b2c3d4e5f6g7h8i9j0k1",
-        "firstName": "Ram",
-        "lastName": "Bahadur",
-        "email": "ram@example.com",
-        "phone": "9841234567",
-        "role": "customer",
-        "isActive": true,
-        "createdAt": "2026-01-19T10:30:00.000Z"
-      }
-    ],
-    "pagination": {
-      "page": 1,
-      "limit": 20,
-      "total": 1250,
-      "totalPages": 63,
-      "hasNextPage": true,
-      "hasPrevPage": false
-    }
-  }
-}
-```
-
----
-
-### 11. Deactivate User
-
-Deactivate a user account.
-
-**Endpoint:** `PATCH /admin/users/:id/deactivate`
-
-**Access:** Private (Admin only)
-
-**Success Response (200):**
-```json
-{
-  "success": true,
-  "message": "User account deactivated successfully",
-  "data": {
-    "user": {
-      "_id": "65a1b2c3d4e5f6g7h8i9j0k1",
-      "isActive": false
-    }
-  }
-}
-```
-
----
-
-### 12. Activate User
-
-Activate a deactivated user account.
-
-**Endpoint:** `PATCH /admin/users/:id/activate`
-
-**Access:** Private (Admin only)
-
-**Success Response (200):**
-```json
-{
-  "success": true,
-  "message": "User account activated successfully",
-  "data": {
-    "user": {
-      "_id": "65a1b2c3d4e5f6g7h8i9j0k1",
-      "isActive": true
-    }
-  }
-}
-```
-
----
-
-## Error Responses
-
-### Standard Error Format
-
-```json
-{
-  "status": "fail",
-  "message": "Error message here",
-  "errors": [
-    {
-      "field": "email",
-      "message": "Email is required"
-    }
-  ]
-}
-```
-
-### Common HTTP Status Codes
-
-| Code | Meaning | Example |
-|------|---------|---------|
-| 400 | Bad Request | Missing required fields |
-| 401 | Unauthorized | Invalid token or credentials |
-| 403 | Forbidden | Insufficient permissions |
-| 404 | Not Found | Resource doesn't exist |
-| 409 | Conflict | Email/phone already exists |
-| 422 | Validation Error | Invalid input data |
-| 429 | Too Many Requests | Rate limit exceeded |
-| 500 | Internal Server Error | Server error |
-
----
-
-## Testing Guide
-
-### Using cURL
-
-#### 1. Register
-```bash
-curl -X POST http://localhost:5000/api/v1/auth/register \
-  -H "Content-Type: application/json" \
-  -d '{
-    "firstName": "Ram",
-    "lastName": "Bahadur",
-    "email": "ram@example.com",
-    "phone": "9841234567",
-    "password": "Password123",
-    "confirmPassword": "Password123"
-  }'
-```
-
-#### 2. Login
-```bash
-curl -X POST http://localhost:5000/api/v1/auth/login \
-  -H "Content-Type: application/json" \
-  -d '{
-    "emailOrPhone": "ram@example.com",
-    "password": "Password123"
-  }'
-```
-
-#### 3. Get Profile (Protected)
-```bash
-curl -X GET http://localhost:5000/api/v1/auth/me \
-  -H "Authorization: Bearer YOUR_ACCESS_TOKEN"
-```
-
-#### 4. Admin Dashboard (Admin Only)
-```bash
-curl -X GET http://localhost:5000/api/v1/admin/dashboard \
-  -H "Authorization: Bearer ADMIN_ACCESS_TOKEN"
-```
-
----
-
-### Using Postman
-
-1. **Create Environment**
-   - Variable: `baseUrl` = `http://localhost:5000/api/v1`
-   - Variable: `accessToken` = (empty, will be set after login)
-
-2. **Register**
-   - Method: POST
-   - URL: `{{baseUrl}}/auth/register`
-   - Body: raw JSON (see request body above)
-
-3. **Login**
-   - Method: POST
-   - URL: `{{baseUrl}}/auth/login`
-   - Body: raw JSON
-   - Tests: Save `accessToken` to environment
-   ```javascript
-   const response = pm.response.json();
-   pm.environment.set("accessToken", response.data.accessToken);
-   ```
-
-4. **Protected Requests**
-   - Authorization: Bearer Token
-   - Token: `{{accessToken}}`
-
----
-
-## Token Management
-
-### Access Token
-- **Lifetime**: 15 minutes
-- **Storage**: Memory (not localStorage for XSS protection)
-- **Usage**: Include in `Authorization` header for all API requests
-
-### Refresh Token
-- **Lifetime**: 7 days
-- **Storage**: HttpOnly cookie (recommended) or secure storage
-- **Usage**: Request new access token when expired
-
-### Token Refresh Flow
-```
-1. API request with access token
-2. Server returns 401 (Token expired)
-3. Client calls /auth/refresh-token with refresh token
-4. Server returns new access + refresh tokens
-5. Retry original API request with new access token
-```
-
----
-
-## Role-Based Access Control
-
-| Role | Permissions |
-|------|-------------|
-| **customer** | - View movies, cinemas, shows<br>- Create bookings<br>- Manage own profile<br>- View own bookings |
-| **cinema_manager** | - All customer permissions<br>- Manage assigned cinema<br>- View cinema analytics |
-| **admin** | - Full system access<br>- User management<br>- Content management<br>- System configuration |
-
----
-
-## Security Best Practices
-
-### Client-Side
-1. **Never log tokens** in production
-2. **Clear tokens** on logout
-3. **Implement token refresh** before expiration
-4. **Use HTTPS** in production
-5. **Validate all inputs** before sending
-
-### Server-Side (Implemented)
-1. ✅ Password hashing (bcrypt, cost 12)
-2. ✅ JWT expiration (access 15min, refresh 7d)
-3. ✅ Rate limiting (5 attempts/15min)
-4. ✅ Account locking (5 failed attempts)
-5. ✅ Input validation (Joi schemas)
-6. ✅ CORS protection
-7. ✅ Helmet security headers
-
----
-
-## Quick Test Script
+## Testing with cURL
 
 ```bash
-#!/bin/bash
+BASE=http://localhost:5000/api/v1
 
-BASE_URL="http://localhost:5000/api/v1"
+# Register (with MAIL_TRANSPORT=console the verification link is printed in the server log)
+curl -s -X POST $BASE/auth/register -H "Content-Type: application/json" -d '{
+  "firstName": "Ram", "lastName": "Bahadur", "email": "ram@example.com",
+  "phone": "9841234567", "password": "Password123", "confirmPassword": "Password123"
+}' | jq
 
-# 1. Register
-echo "1. Registering user..."
-REGISTER_RESPONSE=$(curl -s -X POST $BASE_URL/auth/register \
-  -H "Content-Type: application/json" \
-  -d '{
-    "firstName": "Test",
-    "lastName": "User",
-    "email": "test@example.com",
-    "phone": "9841234567",
-    "password": "Password123",
-    "confirmPassword": "Password123"
-  }')
+# Login and keep the tokens
+LOGIN=$(curl -s -X POST $BASE/auth/login -H "Content-Type: application/json" \
+  -d '{"emailOrPhone": "ram@example.com", "password": "Password123"}')
+ACCESS=$(echo "$LOGIN" | jq -r '.data.accessToken')
+REFRESH=$(echo "$LOGIN" | jq -r '.data.refreshToken')
 
-echo $REGISTER_RESPONSE | jq
+# Profile
+curl -s $BASE/auth/me -H "Authorization: Bearer $ACCESS" | jq
 
-# 2. Login
-echo -e "\n2. Logging in..."
-LOGIN_RESPONSE=$(curl -s -X POST $BASE_URL/auth/login \
-  -H "Content-Type: application/json" \
-  -d '{
-    "emailOrPhone": "test@example.com",
-    "password": "Password123"
-  }')
+# Refresh (the old refresh token stops working)
+curl -s -X POST $BASE/auth/refresh-token -H "Content-Type: application/json" \
+  -d "{\"refreshToken\": \"$REFRESH\"}" | jq
 
-TOKEN=$(echo $LOGIN_RESPONSE | jq -r '.data.accessToken')
-echo "Access Token: $TOKEN"
-
-# 3. Get Profile
-echo -e "\n3. Getting profile..."
-curl -s -X GET $BASE_URL/auth/me \
-  -H "Authorization: Bearer $TOKEN" | jq
-
-# 4. Try admin endpoint (should fail for customer)
-echo -e "\n4. Trying admin endpoint (should fail)..."
-curl -s -X GET $BASE_URL/admin/dashboard \
-  -H "Authorization: Bearer $TOKEN" | jq
+# Admin endpoint as a customer → 403
+curl -s $BASE/admin/dashboard -H "Authorization: Bearer $ACCESS" | jq
 ```
 
----
+The first admin has to be created in the database (e.g. register, then set `role: "admin"` in MongoDB); after that, admins create other staff with `POST /admin/users`.
 
-**Need help?** Check the main [README.md](../README.md) or [DATABASE_DESIGN.md](./DATABASE_DESIGN.md)
+The integration tests in `tests/integration/` (`auth.test.js`, `auth-email.test.js`, `admin.test.js`, `errors.test.js`) exercise every flow above.

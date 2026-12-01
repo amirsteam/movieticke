@@ -1,6 +1,7 @@
 const asyncHandler = require('../utils/asyncHandler');
 const { UnauthorizedError, ForbiddenError, NotFoundError } = require('../utils/errors');
-const { verifyToken, extractTokenFromHeader } = require('../utils/jwt');
+const { verifyAccessToken, extractTokenFromHeader } = require('../utils/jwt');
+const config = require('../config');
 const User = require('../models/User.model');
 
 /**
@@ -22,10 +23,10 @@ const protect = asyncHandler(async (req, res, next) => {
     throw new UnauthorizedError('You are not logged in. Please log in to access this resource.');
   }
 
-  // 2. Verify token
+  // 2. Verify token (access tokens only; refresh tokens are rejected)
   let decoded;
   try {
-    decoded = verifyToken(token);
+    decoded = verifyAccessToken(token);
   } catch (error) {
     throw new UnauthorizedError(error.message);
   }
@@ -99,7 +100,7 @@ const optionalAuth = asyncHandler(async (req, res, next) => {
     const token = extractTokenFromHeader(req.headers.authorization);
 
     if (token) {
-      const decoded = verifyToken(token);
+      const decoded = verifyAccessToken(token);
       const user = await User.findById(decoded.userId);
 
       if (user && user.isActive && !user.isLocked) {
@@ -143,22 +144,36 @@ const isOwnerOrAdmin = (paramName = 'id') => {
 };
 
 /**
- * Rate limiting for authentication endpoints
- * More strict than general API rate limiting
- * Prevents brute force attacks
+ * Rate limits for authentication endpoints (stricter than the general /api limit).
+ * Both are skipped under NODE_ENV=test.
  *
- * Usage:
- * router.post('/login', authRateLimit, login)
+ * - authRateLimit: 5 FAILED requests per 15 minutes per IP (successes don't count).
+ *   For guessing attacks: login, refresh-token, reset-password, verify-email.
+ * - emailRateLimit: 5 requests per hour per IP, counting successes. For endpoints that
+ *   send email and always answer 200 (forgot-password, resend-verification), where
+ *   skipping successes would never limit anything.
  */
 const rateLimit = require('express-rate-limit');
 
+const skipInTest = () => config.env === 'test';
+
 const authRateLimit = rateLimit({
-  windowMs: 15 * 60 * 1000, // 15 minutes
-  max: 5, // 5 requests per window
-  message: 'Too many login attempts from this IP, please try again after 15 minutes.',
+  windowMs: 15 * 60 * 1000,
+  max: 5,
+  message: 'Too many failed attempts from this IP, please try again after 15 minutes.',
   standardHeaders: true,
   legacyHeaders: false,
-  skipSuccessfulRequests: true, // Don't count successful logins
+  skipSuccessfulRequests: true,
+  skip: skipInTest,
+});
+
+const emailRateLimit = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  max: 5,
+  message: 'Too many email requests from this IP, please try again later.',
+  standardHeaders: true,
+  legacyHeaders: false,
+  skip: skipInTest,
 });
 
 /**
@@ -220,6 +235,7 @@ module.exports = {
   optionalAuth,
   isOwnerOrAdmin,
   authRateLimit,
+  emailRateLimit,
   requireEmailVerification,
   canManageCinema,
 };

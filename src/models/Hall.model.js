@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const softDelete = require('./plugins/softDelete');
 
 /**
  * Hall Schema (Screen/Auditorium within a Cinema)
@@ -227,13 +228,8 @@ hallSchema.pre('save', function (next) {
   next();
 });
 
-// Default query: only active halls
-hallSchema.pre(/^find/, function (next) {
-  if (!this.getOptions().includeInactive) {
-    this.find({ isActive: { $ne: false }, isMaintenance: false });
-  }
-  next();
-});
+// Soft delete: find*/countDocuments hide inactive halls (and halls under maintenance) unless { includeInactive: true }
+hallSchema.plugin(softDelete, { extraFilter: { isMaintenance: false } });
 
 // =====================================
 // Instance Methods

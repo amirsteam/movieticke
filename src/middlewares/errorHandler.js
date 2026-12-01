@@ -2,113 +2,87 @@ const config = require('../config');
 const { AppError } = require('../utils/errors');
 
 /**
- * Handle Mongoose CastError (Invalid ObjectId)
+ * Global error handling.
+ *
+ * Every error response has the same shape in every environment:
+ *   { success: false, message, errors? }        (errors: [{ field, message }])
+ * In development the body also includes `stack`, and unexpected errors show their
+ * real message. Elsewhere unexpected errors are logged and answered with a generic 500.
  */
-const handleCastError = (err) => {
-  const message = `Invalid ${err.path}: ${err.value}`;
-  return new AppError(message, 400);
-};
+
+const fromMongooseValidation = (err) =>
+  new AppError(
+    'Invalid input data',
+    422,
+    true,
+    Object.values(err.errors).map((e) => ({ field: e.path, message: e.message }))
+  );
 
 /**
- * Handle Mongoose Duplicate Key Error
+ * Convert any error into an operational AppError, or null if it is unexpected.
+ * @param {Error} err
+ * @returns {AppError|null}
  */
-const handleDuplicateKeyError = (err) => {
-  const field = Object.keys(err.keyValue)[0];
-  const value = err.keyValue[field];
-  const message = `Duplicate value for ${field}: ${value}. Please use another value.`;
-  return new AppError(message, 409);
-};
-
-/**
- * Handle Mongoose Validation Error
- */
-const handleValidationError = (err) => {
-  const errors = Object.values(err.errors).map(el => el.message);
-  const message = `Invalid input data. ${errors.join('. ')}`;
-  return new AppError(message, 422);
-};
-
-/**
- * Handle JWT Error
- */
-const handleJWTError = () => {
-  return new AppError('Invalid token. Please log in again.', 401);
-};
-
-/**
- * Handle JWT Expired Error
- */
-const handleJWTExpiredError = () => {
-  return new AppError('Your token has expired. Please log in again.', 401);
-};
-
-/**
- * Send error response in development mode
- */
-const sendErrorDev = (err, res) => {
-  res.status(err.statusCode).json({
-    status: err.status,
-    error: err,
-    message: err.message,
-    stack: err.stack,
-  });
-};
-
-/**
- * Send error response in production mode
- */
-const sendErrorProd = (err, res) => {
-  // Operational, trusted error: send message to client
-  if (err.isOperational) {
-    res.status(err.statusCode).json({
-      status: err.status,
-      message: err.message,
-      ...(err.errors && { errors: err.errors }),
-    });
-  } else {
-    // Programming or unknown error: don't leak error details
-    console.error('ERROR 💥', err);
-
-    res.status(500).json({
-      status: 'error',
-      message: 'Something went wrong',
-    });
+const toOperationalError = (err) => {
+  if (err instanceof AppError) {
+    return err.isOperational ? err : null;
   }
+
+  // Mongoose
+  if (err.name === 'CastError') {
+    return new AppError(`Invalid ${err.path}: ${err.value}`, 400);
+  }
+  if (err.name === 'ValidationError' && err.errors) {
+    return fromMongooseValidation(err);
+  }
+  if (err.code === 11000 && err.keyValue) {
+    const field = Object.keys(err.keyValue)[0];
+    return new AppError(`Duplicate value for ${field}. Please use another value.`, 409);
+  }
+
+  // JWT (when verified outside utils/jwt)
+  if (err.name === 'TokenExpiredError') {
+    return new AppError('Your token has expired. Please log in again.', 401);
+  }
+  if (err.name === 'JsonWebTokenError') {
+    return new AppError('Invalid token. Please log in again.', 401);
+  }
+
+  // http-errors style (body-parser: malformed JSON 400, payload too large 413, ...)
+  const status = err.statusCode || err.status;
+  if (Number.isInteger(status) && status >= 400 && status < 500) {
+    const message = err.type === 'entity.parse.failed' ? 'Malformed JSON in request body' : err.message;
+    return new AppError(message, status);
+  }
+
+  return null;
 };
 
-/**
- * Global error handling middleware
- * Handles all errors thrown in the application
- */
+// eslint-disable-next-line no-unused-vars -- Express needs the 4-argument signature
 const errorHandler = (err, req, res, next) => {
-  err.statusCode = err.statusCode || 500;
-  err.status = err.status || 'error';
+  const isDev = config.env === 'development';
+  const operational = toOperationalError(err);
 
-  if (config.env === 'development') {
-    sendErrorDev(err, res);
-  } else {
-    let error = { ...err, message: err.message };
-
-    // Handle specific Mongoose errors
-    if (err.name === 'CastError') error = handleCastError(err);
-    if (err.code === 11000) error = handleDuplicateKeyError(err);
-    if (err.name === 'ValidationError') error = handleValidationError(err);
-    if (err.name === 'JsonWebTokenError') error = handleJWTError();
-    if (err.name === 'TokenExpiredError') error = handleJWTExpiredError();
-
-    sendErrorProd(error, res);
+  if (!operational && config.env !== 'test') {
+    console.error('ERROR 💥', err);
   }
+
+  const statusCode = operational ? operational.statusCode : 500;
+  const message = operational || isDev ? (operational || err).message : 'Something went wrong';
+
+  res.status(statusCode).json({
+    success: false,
+    message,
+    ...(operational && operational.errors && { errors: operational.errors }),
+    ...(isDev && { stack: err.stack }),
+  });
 };
 
 /**
  * Handle unhandled routes (404)
  */
 const notFoundHandler = (req, res, next) => {
-  const error = new AppError(
-    `Cannot ${req.method} ${req.originalUrl}`,
-    404
-  );
-  next(error);
+  next(new AppError(`Cannot ${req.method} ${req.originalUrl}`, 404));
 };
 
 module.exports = {

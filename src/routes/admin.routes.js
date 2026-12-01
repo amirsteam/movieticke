@@ -1,129 +1,79 @@
 const express = require('express');
 const { protect, restrictTo } = require('../middlewares/auth');
-const asyncHandler = require('../utils/asyncHandler');
-const { sendSuccess } = require('../utils/response');
-const UserRepository = require('../repositories/UserRepository');
+const { validateObjectId } = require('../middlewares/validator');
+const AdminUserController = require('../controllers/AdminUserController');
+const {
+  validateListUsers,
+  validateSearchUsers,
+  validateCreateUser,
+  validateChangeRole,
+  validateAuditLogs,
+} = require('../validators/admin.validator');
 
 const router = express.Router();
 
 /**
  * Admin Routes
  * Base path: /api/v1/admin
- * All routes require authentication and admin role
+ * All routes require authentication and the admin role, and are never cached.
  */
-
-// Apply authentication and admin role check to all routes
-router.use(protect);
-router.use(restrictTo('admin'));
+router.use(protect, restrictTo('admin'), (req, res, next) => {
+  res.set('Cache-Control', 'no-store');
+  next();
+});
 
 /**
  * @route   GET /api/v1/admin/dashboard
- * @desc    Get admin dashboard statistics
- * @access  Private (Admin only)
+ * @desc    User statistics by role
  */
-router.get(
-  '/dashboard',
-  asyncHandler(async (req, res) => {
-    const statistics = await UserRepository.getStatistics();
-
-    sendSuccess(
-      res,
-      {
-        statistics,
-        message: 'Welcome to the admin dashboard',
-      },
-      'Admin dashboard data retrieved successfully'
-    );
-  })
-);
+router.get('/dashboard', AdminUserController.getDashboard);
 
 /**
- * @route   GET /api/v1/admin/users
- * @desc    Get all users with pagination
- * @access  Private (Admin only)
+ * @route   GET /api/v1/admin/users?page&limit&role&isActive
+ * @desc    Users of any status, newest first (paginated)
  */
-router.get(
-  '/users',
-  asyncHandler(async (req, res) => {
-    const { page = 1, limit = 10, role, isActive } = req.query;
+router.get('/users', validateListUsers, AdminUserController.listUsers);
 
-    const criteria = {};
-    if (role) criteria.role = role;
-    if (isActive !== undefined) criteria.isActive = isActive === 'true';
+/**
+ * @route   POST /api/v1/admin/users
+ * @desc    Create an admin or cinema_manager account
+ */
+router.post('/users', validateCreateUser, AdminUserController.createUser);
 
-    const result = await UserRepository.paginate(criteria, {
-      page: parseInt(page),
-      limit: parseInt(limit),
-      sort: { createdAt: -1 },
-    });
-
-    sendSuccess(res, result, 'Users retrieved successfully');
-  })
-);
+/**
+ * @route   GET /api/v1/admin/users/search?q&limit
+ * @desc    Search users by name or email. Registered before /users/:id.
+ */
+router.get('/users/search', validateSearchUsers, AdminUserController.searchUsers);
 
 /**
  * @route   GET /api/v1/admin/users/:id
- * @desc    Get user by ID
- * @access  Private (Admin only)
+ * @desc    Get a user (active or not)
  */
-router.get(
-  '/users/:id',
-  asyncHandler(async (req, res) => {
-    const user = await UserRepository.findById(req.params.id);
+router.get('/users/:id', validateObjectId(), AdminUserController.getUser);
 
-    sendSuccess(res, { user }, 'User retrieved successfully');
-  })
-);
+/**
+ * @route   PATCH /api/v1/admin/users/:id/role
+ * @desc    Change a user's role (not your own; never demote the last active admin)
+ */
+router.patch('/users/:id/role', validateObjectId(), validateChangeRole, AdminUserController.changeRole);
 
 /**
  * @route   PATCH /api/v1/admin/users/:id/deactivate
- * @desc    Deactivate user account
- * @access  Private (Admin only)
+ * @desc    Deactivate a user and end their sessions (not yourself; never the last active admin)
  */
-router.patch(
-  '/users/:id/deactivate',
-  asyncHandler(async (req, res) => {
-    const user = await UserRepository.deactivateAccount(req.params.id);
-
-    sendSuccess(res, { user }, 'User account deactivated successfully');
-  })
-);
+router.patch('/users/:id/deactivate', validateObjectId(), AdminUserController.deactivateUser);
 
 /**
  * @route   PATCH /api/v1/admin/users/:id/activate
- * @desc    Activate user account
- * @access  Private (Admin only)
+ * @desc    Activate a user and clear a login lock
  */
-router.patch(
-  '/users/:id/activate',
-  asyncHandler(async (req, res) => {
-    const user = await UserRepository.activateAccount(req.params.id);
-
-    sendSuccess(res, { user }, 'User account activated successfully');
-  })
-);
+router.patch('/users/:id/activate', validateObjectId(), AdminUserController.activateUser);
 
 /**
- * @route   GET /api/v1/admin/users/search
- * @desc    Search users by name or email
- * @access  Private (Admin only)
+ * @route   GET /api/v1/admin/audit-logs?page&limit&action&actor&target
+ * @desc    Audit log of admin actions, newest first (paginated)
  */
-router.get(
-  '/users/search',
-  asyncHandler(async (req, res) => {
-    const { q } = req.query;
-
-    if (!q) {
-      return sendSuccess(res, { users: [] }, 'Please provide a search query');
-    }
-
-    const users = await UserRepository.search(q, {
-      limit: 20,
-      sort: { createdAt: -1 },
-    });
-
-    sendSuccess(res, { users }, `Found ${users.length} users`);
-  })
-);
+router.get('/audit-logs', validateAuditLogs, AdminUserController.listAuditLogs);
 
 module.exports = router;

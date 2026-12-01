@@ -19,6 +19,11 @@ require('./models');
 const createApp = () => {
   const app = express();
 
+  // Parse query strings with Node's querystring: `?role[$ne]=x` stays the literal key
+  // "role[$ne]" instead of becoming { role: { $ne: 'x' } }, so query operators can never
+  // be injected through the URL. Joi validators still define what each route accepts.
+  app.set('query parser', 'simple');
+
   // =====================================
   // Security Middleware
   // =====================================

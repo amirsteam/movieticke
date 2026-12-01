@@ -12,7 +12,7 @@ The implementation roadmap, with one ready-to-run prompt per milestone, is in [d
 
 ```bash
 npm install
-cp .env.example .env     # NODE_ENV, PORT, MONGODB_URI, JWT_SECRET are required; config throws on startup without them
+cp .env.example .env     # NODE_ENV, PORT, MONGODB_URI, JWT_SECRET, JWT_REFRESH_SECRET (different) are required; config throws on startup without them
 npm run dev              # node --watch src/server.js (needs a reachable MongoDB)
 npm start                # node src/server.js
 
@@ -28,14 +28,15 @@ npm run db:sync-indexes  # make a real DB's indexes match the schemas; DROPS und
 
 There is no build step; the app is plain CommonJS and runs from `src/`. CI (`.github/workflows/ci.yml`) runs `npm ci`, lint and test on Node 24 and 26 (the supported LTS lines).
 
-Smoke check once running: `GET /health` and `GET /api/v1`. Example curl flows for auth are in [docs/AUTH_API.md](docs/AUTH_API.md).
+Smoke check once running: `GET /health` and `GET /api/v1`. The auth and admin API (tokens, sessions, error shape, rate limits, mail config, curl flows) is documented in [docs/AUTH_API.md](docs/AUTH_API.md).
 
 ### Tests
 
 - `jest.config.js` → `tests/setup/globalSetup.js` starts one single-node `MongoMemoryReplSet` per run (transactions work; the mongod binary is downloaded on first use). `tests/setup/env.js` sets `NODE_ENV=test` and the env vars `src/config` needs before anything loads. `tests/setup/db.js` connects mongoose to a per-worker database and empties every collection after each test.
 - Integration tests use `request(createApp())` from supertest. Never start `server.js` in tests.
-- `tests/helpers`: `createUser({ role, password, ...fields })` inserts a user directly (low-cost bcrypt hash, skips the save hook; password defaults to `DEFAULT_PASSWORD`), `authHeader(user)` signs a real access token, `registerPayload()`, `expectError(res, status)` (the one place that knows the error body shape), and `resetAuthRateLimit()` (the login limiter is module-level and counts failed attempts across tests), and `createShow({ seatCount, seatLabels, ...fields })` (an open show with seats A1..An and random movie/cinema/hall ids).
-- Known bugs are covered by `test.failing` tests that describe the correct behaviour, with a comment naming the milestone that fixes them. When a fix lands, Jest reports that test as failing; change it to a plain `test`.
+- `tests/helpers`: `createUser({ role, password, ...fields })` inserts a user directly (low-cost bcrypt hash, skips the save hook; password defaults to `DEFAULT_PASSWORD`), `authHeader(user)` signs a real access token, `registerPayload()`, `expectError(res, status)` (asserts status and the `{ success: false, message }` body), `mail` (`clear()`, `sentTo(email)`, `linkToken(email, 'verify-email'|'reset-password')`, reading MailService's in-memory test outbox), and `createShow({ seatCount, seatLabels, ...fields })` (an open show with seats A1..An and random movie/cinema/hall ids).
+- Known bugs can be pinned with `test.failing` tests that describe the correct behaviour, with a comment naming the milestone that fixes them. When a fix lands, Jest reports that test as failing; change it to a plain `test`. None are open after Milestone 2.
+- Rate limiters are skipped under `NODE_ENV=test`.
 - Model tests live in `tests/integration/models/`. `indexes.test.js` fails if an index key pattern is declared twice or `syncIndexes()` errors, and `tests/setup/db.js` fails a test file whose index build errors.
 
 ## Architecture
@@ -51,21 +52,23 @@ repositories/<Feature>Repository.js → extends BaseRepository; exported as a si
 models/<Name>.model.js         → Mongoose schema with statics/methods/hooks; all re-exported from models/index.js
 ```
 
-`AuthController` / `AuthService` / `UserRepository` / `auth.validator.js` are the reference implementation to copy. `admin.routes.js` currently calls `UserRepository` directly from inline handlers; new code should go through a service.
+`AuthController` / `AuthService` / `UserRepository` / `auth.validator.js` are the reference implementation to copy; `AdminUserController` / `AdminUserService` / `admin.validator.js` show the admin pattern (request context, audit logging, safety guards).
 
 Cross-cutting pieces:
 
-- **Errors**: throw the `AppError` subclasses from `utils/errors.js` (`NotFoundError`, `ConflictError`, `ValidationError`, ...). `middlewares/errorHandler.js` returns full error + stack when `NODE_ENV=development`. In any other env, it maps Mongoose `CastError`/`ValidationError`/duplicate-key and JWT errors to `AppError`s, and anything without `isOperational` becomes a generic 500.
-- **Responses**: success bodies are `{ success, message, data }` (`sendSuccess`, `sendCreated`, `sendPaginatedResponse`). Error bodies use a different shape, `{ status, message, errors? }`.
-- **Validation**: `validate()` runs with `stripUnknown: true` and replaces `req[property]` with the sanitized value, so fields missing from the Joi schema never reach the service. Public registration only allows `role: 'customer'` this way.
-- **Auth**: `middlewares/auth.js` provides `protect` (Bearer JWT → `req.user`, rejects inactive/locked users and tokens issued before a password change), `restrictTo(...roles)`, `optionalAuth`, `isOwnerOrAdmin`, `canManageCinema` (a `cinema_manager` may only manage a cinema whose `manager` is them), and `authRateLimit`. Roles: `customer`, `admin`, `cinema_manager`. Refresh tokens are stored on the user document (`refreshTokens[]`) and rotated on refresh.
+- **Errors**: throw the `AppError` subclasses from `utils/errors.js` (`NotFoundError`, `ConflictError`, `ValidationError`, ...). `middlewares/errorHandler.js` maps Mongoose `CastError` (400) / `ValidationError` (422 with `errors`) / duplicate key (409), JWT errors (401) and http-errors with a 4xx status such as body-parser's malformed JSON (400) or 413 to operational errors; anything else is a generic 500 (development shows the real message). The body is `{ success: false, message, errors? }` in every env; development adds `stack`.
+- **Responses**: success bodies are `{ success, message, data }` (`sendSuccess`, `sendCreated`); lists use `sendPaginatedResponse`, which gives `{ success, message, data: [...], pagination }`.
+- **Validation**: `validate()` runs with `stripUnknown: true` and replaces `req[property]` with the sanitized value, so fields missing from the Joi schema never reach the service. Public registration only allows `role: 'customer'` this way. Validate ids with `validateObjectId()` and every query param (with bounds) too. The app uses Express's `'simple'` query parser, so `?a[$ne]=x` can never become a query operator; don't switch it back to `'extended'`.
+- **Auth**: `middlewares/auth.js` provides `protect` (Bearer access token → `req.user`, rejects refresh tokens, inactive/locked users and tokens issued before a password change), `restrictTo(...roles)`, `optionalAuth`, `isOwnerOrAdmin`, `canManageCinema` (a `cinema_manager` may only manage a cinema whose `manager` is them), `authRateLimit` (failed attempts) and `emailRateLimit`. Roles: `customer`, `admin`, `cinema_manager`. Tokens (`utils/jwt.js`): access and refresh use different secrets and carry `type` and a unique `jti`; use `verifyAccessToken`/`verifyRefreshToken`, never `jwt.verify` directly. Sessions are `User.refreshTokens[]` entries holding only the SHA-256 `tokenHash` (select: false, stripped from JSON), capped per user and rotated atomically through `UserRepository.addSession/rotateSession`. One-time links (email verification, password reset) store only a hash plus expiry on the user. Email goes through `services/MailService.js`.
+- **Audit log**: privileged actions call `AuditService.record(context, action, target, changes)` after succeeding, where `context = { actor: req.user, ip, userAgent }`. Add new actions to `AuditLog.AUDIT_ACTIONS`.
 - **Config**: read env only through `src/config/index.js`. It validates required vars on load unless `NODE_ENV=test`.
 - **App vs server**: `app.js` exports `createApp()` with no DB or listen side effects (use it with supertest). It requires `models/index.js` so every model is registered before any `populate()`. `server.js` connects Mongo, then listens and owns graceful shutdown (SIGINT/SIGTERM).
 
 ### Model behaviour that is easy to trip over
 
-- **Soft-delete query hooks**: User, Movie, Cinema, Hall and Show each have a `pre(/^find/)` hook that adds `isActive: { $ne: false }`. Hall's hook also adds `isMaintenance: false`. The hooks also apply to `findByIdAndUpdate`/`findOneAndUpdate`. To touch inactive documents, pass the query option `{ includeInactive: true }`, e.g. `Model.findById(id).setOptions({ includeInactive: true })`. `countDocuments` does not go through the hook.
+- **Soft delete** (`models/plugins/softDelete.js`, on User, Movie, Cinema, Hall, Show): find* queries (including `findByIdAndUpdate`/`findOneAndUpdate`) and `countDocuments` add `isActive: { $ne: false }`; Hall also adds `isMaintenance: false`. Bypass with the query option `{ includeInactive: true }`, e.g. `Model.findById(id).setOptions({ includeInactive: true })`; every `BaseRepository` read, count, `paginate` and `updateById` accepts `{ includeInactive: true }` and passes it to both the find and the count. `updateOne`/`updateMany`/`aggregate` are NOT filtered.
 - **`BaseRepository.findById` throws `NotFoundError`** instead of returning null. `findOne` returns null.
+- **User secrets are hidden**: `password`, `refreshTokens` and the one-time token fields are `select: false` and also removed by `toJSON`, so they never reach a response even when selected.
 - **Show seat state is embedded**: `Show.seats[]` holds `{ seatLabel, status: available|locked|booked, lockedBy, lockedAt, lockExpiry, bookedBy }`, plus the counters `availableSeats`/`lockedSeats`/`bookedSeats`. Lifecycle: `lockSeats` → `confirmBooking`, or `releaseSeats` / expiry (`releaseExpiredLocks`, static `cleanupExpiredLocks`). Each method is ONE conditional update whose filter states the precondition for every seat (all-or-nothing), with an aggregation-pipeline update that rewrites `seats[]` via `$map` and then recomputes the counters, `isHousefull` and the occupancy `status` from `seats[]` (`recountStages` in the model). Never change seats with `$inc`/`arrayFilters`; reuse those helpers. Results are objects (`{ success, locked|confirmed, unavailable }`, `{ released }`), and invalid selections throw `ValidationError`. Lock duration is 10 minutes, matching `Booking.expiresAt`. The methods don't refresh the in-memory document. On `save()`, a `pre('validate')` hook recomputes the same fields when `seats` changed. Occupancy only moves `status` among `open_for_booking`/`selling_fast` (80% booked)/`sold_out`; `scheduled`, `completed` and `cancelled` are left alone.
 - **Hall is the seat template**: `Hall.seats[]` holds the layout and seat types with `priceMultiplier`, and `Hall.generateSeatLayout()` builds layouts. Nothing copies a hall's active seats into `Show.seats[]` yet; show creation (a service) has to do it.
 - **Booking denormalizes** `showDetails` (movie title, cinema, hall, time) and per-seat prices at creation, so a booking stays a fixed receipt. Statuses: `pending → confirmed → completed`, with `pending → expired`, `confirmed → cancelled → refunded` and `no_show` as side exits.
@@ -78,4 +81,4 @@ The design rationale and the full flows are in [docs/DATABASE_DESIGN.md](docs/DA
 
 ## Known defects
 
-The model defects (Milestone 1: seat locking, generated IDs, the booking TTL, duplicate indexes, email regex, Booking virtuals, Cinema coordinates) are fixed and covered by `tests/integration/models/`. A database created before Milestone 1 still has the booking TTL index until `npm run db:sync-indexes` runs. The auth and admin defects (refresh tokens accepted as access tokens and exposed in user JSON, the soft-delete hook blocking reactivation, route ordering, admin safety) are open in Milestone 2 of [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md) and reproduced by `test.failing` tests in `tests/integration/auth.test.js`.
+The model defects (Milestone 1: seat locking, generated IDs, the booking TTL, duplicate indexes, email regex, Booking virtuals, Cinema coordinates) are fixed and covered by `tests/integration/models/`. A database created before Milestone 1 still has the booking TTL index until `npm run db:sync-indexes` runs. The auth and admin defects (Milestone 2) are fixed and covered by `tests/integration/auth.test.js`, `auth-email.test.js`, `admin.test.js` and `errors.test.js`. Remaining known gaps are listed per milestone in [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md).

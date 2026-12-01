@@ -1,0 +1,88 @@
+const config = require('../config');
+
+/**
+ * Outgoing email.
+ *
+ * Transport is chosen by config.mail.transport:
+ * - 'console' (default): prints the message. Under NODE_ENV=test it prints nothing and
+ *   appends to `outbox` instead, so tests can read links from sent mail.
+ * - 'smtp': nodemailer with config.mail.smtp.
+ *
+ * Message: { to, subject, text, html? }
+ */
+class MailService {
+  constructor() {
+    this.outbox = [];
+    this.transporter = null;
+  }
+
+  /**
+   * @param {{to: string, subject: string, text: string, html?: string}} message
+   * @returns {Promise<void>}
+   */
+  async send(message) {
+    const mail = { from: config.mail.from, ...message };
+
+    if (config.mail.transport === 'smtp') {
+      await this.getSmtpTransporter().sendMail(mail);
+      return;
+    }
+
+    if (config.env === 'test') {
+      this.outbox.push(mail);
+      return;
+    }
+
+    console.log(`📧 [mail:console] to=${mail.to} subject="${mail.subject}"\n${mail.text}\n`);
+  }
+
+  getSmtpTransporter() {
+    if (!this.transporter) {
+      const nodemailer = require('nodemailer');
+      const { host, port, secure, user, pass } = config.mail.smtp;
+      this.transporter = nodemailer.createTransport({
+        host,
+        port,
+        secure,
+        ...(user ? { auth: { user, pass } } : {}),
+      });
+    }
+    return this.transporter;
+  }
+
+  /** Test helper: messages sent under NODE_ENV=test with the console transport. */
+  clearOutbox() {
+    this.outbox = [];
+  }
+
+  // =====================================
+  // Templates
+  // =====================================
+
+  async sendEmailVerification(user, token) {
+    const link = `${config.clientUrl}/verify-email/${token}`;
+    await this.send({
+      to: user.email,
+      subject: 'Verify your email address',
+      text:
+        `Namaste ${user.firstName},\n\n` +
+        `Please verify your email address by opening this link:\n${link}\n\n` +
+        `The link expires in ${config.auth.emailVerificationTtlHours} hours.`,
+    });
+  }
+
+  async sendPasswordReset(user, token) {
+    const link = `${config.clientUrl}/reset-password/${token}`;
+    await this.send({
+      to: user.email,
+      subject: 'Reset your password',
+      text:
+        `Namaste ${user.firstName},\n\n` +
+        `Someone asked to reset your password. If it was you, open this link:\n${link}\n\n` +
+        `The link expires in ${config.auth.passwordResetTtlMinutes} minutes. ` +
+        'If you did not ask for this, you can ignore this email.',
+    });
+  }
+}
+
+module.exports = new MailService();

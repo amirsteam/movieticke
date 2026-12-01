@@ -16,7 +16,7 @@ This plan takes the repo from its current state (scaffold, 7 models, auth module
 | --- | --- | --- | --- |
 | 0 | Tooling and test harness | — | ☑ |
 | 1 | Data-layer correctness fixes | 0 | ☑ |
-| 2 | Auth hardening and completion | 0 | ☐ |
+| 2 | Auth hardening and completion | 0 | ☑ |
 | 3 | Movies module | 1, 2 | ☐ |
 | 4 | Cinemas and halls module | 1, 2 | ☐ |
 | 5 | Shows and seat map | 3, 4 | ☐ |
@@ -133,12 +133,14 @@ Remove the Booking TTL index (expiry becomes a status change done by a job in Mi
 8. Tighten `authRateLimit` so it applies to forgot/reset/refresh too, and is disabled under `NODE_ENV=test`.
 9. **Admin safety and audit trail** (from the admin audit, all confirmed by tests):
    - An admin can deactivate themselves or the last active admin, which leaves no way back in short of editing the database. Forbid self-deactivation, and refuse to deactivate or demote the last active admin (check and update atomically).
-   - Query values reach Mongo unchecked: `GET /admin/users?role[$ne]=customer` is passed through as an operator. Validate `role`/`isActive` with Joi `valid(...)`, and enable `mongoose.set('sanitizeFilter', true)` as a backstop before public filter endpoints (Milestones 3–5) copy the pattern.
+   - Query values reach Mongo unchecked: `GET /admin/users?role[$ne]=customer` is passed through as an operator. Validate `role`/`isActive` with Joi `valid(...)`. As a backstop, use Express's `'simple'` query parser so URL query strings can never produce nested objects. (Not `mongoose.set('sanitizeFilter', true)`: it wraps every `$` key in every filter, including the app's own `$ne`/`$in`/`$elemMatch` queries.)
    - Deactivation leaves `refreshTokens` in place, so reactivating a user revives their old sessions. Clear them on deactivate.
    - Admin actions leave no record. Add an `AuditLog` model (actor, action, target, changes, ip, at), written by `AdminUserService` for deactivate/activate/create/role change, and an admin endpoint to list it. Later milestones (refunds, cancellations) write to the same log.
    - The dashboard counts a missing `isActive` as inactive while the soft-delete hook treats it as active. Use `{ $ne: ['$isActive', false] }` in `getStatistics`.
 
 **Done when:** all auth tests pass with no `test.failing` left, and `docs/AUTH_API.md` reflects the new endpoints and error shape.
+
+**Done (notes for later milestones):** `JWT_REFRESH_SECRET` is now required (different from `JWT_SECRET`), so every environment's `.env` needs it; existing refresh tokens (old format) stop working and users log in again. Lists use `sendPaginatedResponse` (`data` is the array, `pagination` is top-level). The soft-delete filter now also applies to `countDocuments` (`models/plugins/softDelete.js`). Through the API the last-admin guard only triggers on races, since the acting admin always remains. The dashboard is still users-only and not zero-filled per role (Milestone 10). Refresh-token reuse detection (revoking all sessions when a consumed token is replayed) is not implemented, because concurrent refreshes from two tabs would log the user out; revisit with a grace window if needed.
 
 #### Prompt
 
@@ -152,7 +154,7 @@ Fix and implement all 9 scope items under Milestone 2. Key requirements:
 - errorHandler: treat errors with err.expose or a 4xx status/statusCode (body-parser) as operational with their own status. Change the error body to { success: false, message, errors? } in all environments (dev adds stack). Update docs/AUTH_API.md and any tests that assert the old shape.
 - Email verification and password reset: crypto-random tokens, store only a sha256 hash plus an expiry on the user, send through a new MailService with a console transport (dev/test) and a nodemailer SMTP transport (config-selected). Add POST /auth/resend-verification. Password reset logs out all sessions. forgot-password returns the same response whether or not the email exists.
 - Apply a strict rate limit to login, forgot-password, reset-password and refresh-token, skipped when NODE_ENV=test.
-- Admin safety (scope item 9): no self-deactivation, never deactivate or demote the last active admin, Joi-validate role/isActive filters and enable mongoose sanitizeFilter, clear refresh tokens on deactivate, record every admin user action in a new AuditLog model with GET /admin/audit-logs, and count a missing isActive as active in the dashboard statistics.
+- Admin safety (scope item 9): no self-deactivation, never deactivate or demote the last active admin, Joi-validate role/isActive filters and set Express's 'simple' query parser, clear refresh tokens on deactivate, record every admin user action in a new AuditLog model with GET /admin/audit-logs, and count a missing isActive as active in the dashboard statistics.
 
 Write integration tests for every behaviour above and remove all remaining test.failing markers. Run lint and tests until green, update docs/AUTH_API.md and CLAUDE.md (auth and error-shape notes), and tick Milestone 2. Stop and summarize; do not commit.
 ```

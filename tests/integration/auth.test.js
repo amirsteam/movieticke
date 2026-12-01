@@ -2,22 +2,24 @@ const request = require('supertest');
 const jwt = require('jsonwebtoken');
 const createApp = require('../../src/app');
 const config = require('../../src/config');
+const express = require('express');
 const User = require('../../src/models/User.model');
+const UserRepository = require('../../src/repositories/UserRepository');
+const { optionalAuth } = require('../../src/middlewares/auth');
+const { sha256 } = require('../../src/utils/crypto');
 const {
   DEFAULT_PASSWORD,
   createUser,
   authHeader,
   registerPayload,
   expectError,
-  resetAuthRateLimit,
+  mail,
 } = require('../helpers');
 
 /**
- * Integration tests for /api/v1/auth and /api/v1/admin, ported from the flows in docs/AUTH_API.md.
- *
- * Tests marked `test.failing` describe the CORRECT behaviour for a known defect.
- * They pass while the bug exists; once the named milestone fixes it, Jest reports
- * them as failing, and the fix should change them to plain `test`.
+ * Integration tests for /api/v1/auth: registration, login, sessions (refresh tokens),
+ * profile and password change. Email verification and password reset are in
+ * auth-email.test.js, admin routes in admin.test.js.
  */
 
 const app = createApp();
@@ -32,8 +34,16 @@ const freezeTime = () => {
 const login = (emailOrPhone, password = DEFAULT_PASSWORD) =>
   request(app).post(`${api}/auth/login`).send({ emailOrPhone, password });
 
-beforeEach(async () => {
-  await resetAuthRateLimit();
+/** Sign a token like the app does, with overrides, for negative tests. */
+const signAccess = (user, payload = {}) =>
+  jwt.sign(
+    { userId: user._id.toString(), type: 'access', ...payload },
+    config.jwt.secret,
+    payload.exp ? {} : { expiresIn: config.jwt.accessTokenExpiry }
+  );
+
+beforeEach(() => {
+  mail.clear();
 });
 
 // =====================================================================
@@ -62,7 +72,8 @@ describe('POST /auth/register', () => {
     const stored = await User.findOne({ email: payload.email }).select('+password');
     expect(stored.password).not.toBe(payload.password);
     expect(await stored.comparePassword(payload.password)).toBe(true);
-    expect(stored.refreshTokens).toHaveLength(1);
+    expect(await UserRepository.getSessions(stored._id)).toHaveLength(1);
+    expect(mail.linkToken(payload.email, 'verify-email')).toEqual(expect.any(String));
   });
 
   test('the returned access token works on GET /auth/me', async () => {
@@ -139,18 +150,18 @@ describe('POST /auth/register', () => {
     expect(res.status).toBe(201);
   });
 
-  // Milestone 2, scope item 2: refresh tokens must be stored hashed, not raw.
-  test.failing('does not store the raw refresh token', async () => {
+  test('stores only a SHA-256 hash of the refresh token', async () => {
     const payload = registerPayload();
     const res = await request(app).post(`${api}/auth/register`).send(payload);
 
     const stored = await User.findOne({ email: payload.email });
-    expect(stored.refreshTokens.map((t) => t.token)).not.toContain(res.body.data.refreshToken);
+    const sessions = await UserRepository.getSessions(stored._id);
+    expect(sessions.map((s) => s.tokenHash)).toEqual([sha256(res.body.data.refreshToken)]);
+    expect(JSON.stringify(sessions)).not.toContain(res.body.data.refreshToken);
   });
 
-  // Milestone 2, scope item 2: the stored expiry is parsed as days from JWT_REFRESH_EXPIRY,
-  // so '12h' is stored as 12 days. It should come from the token's own exp claim.
-  test.failing('stores the refresh-token expiry from the token exp claim', async () => {
+  // Regression: the expiry used to be parsed as days from JWT_REFRESH_EXPIRY ('12h' -> 12 days).
+  test('stores the refresh-token expiry from the token exp claim', async () => {
     const original = config.jwt.refreshTokenExpiry;
     config.jwt.refreshTokenExpiry = '12h';
     try {
@@ -159,7 +170,8 @@ describe('POST /auth/register', () => {
 
       const { exp } = jwt.decode(res.body.data.refreshToken);
       const stored = await User.findOne({ email: payload.email });
-      const storedExpiry = stored.refreshTokens[0].expiresAt.getTime();
+      const [session] = await UserRepository.getSessions(stored._id);
+      const storedExpiry = session.expiresAt.getTime();
       expect(Math.abs(storedExpiry - exp * 1000)).toBeLessThan(60 * 1000);
     } finally {
       config.jwt.refreshTokenExpiry = original;
@@ -191,7 +203,7 @@ describe('POST /auth/login', () => {
     expect(res.status).toBe(200);
     const stored = await User.findById(user._id);
     expect(stored.lastLogin).toBeInstanceOf(Date);
-    expect(stored.refreshTokens).toHaveLength(1);
+    expect(await UserRepository.getSessions(user._id)).toHaveLength(1);
   });
 
   test('returns the same 401 for a wrong password and an unknown user', async () => {
@@ -217,7 +229,6 @@ describe('POST /auth/login', () => {
     for (let i = 0; i < 5; i += 1) {
       expectError(await login(user.email, 'WrongPassword1'), 401);
     }
-    await resetAuthRateLimit();
 
     const stored = await User.findById(user._id);
     expect(stored.isLocked).toBe(true);
@@ -233,8 +244,8 @@ describe('POST /auth/login', () => {
     expectError(await login(user.email), 401);
   });
 
-  // Milestone 2, scope item 6: body-parser errors become 500 outside development.
-  test.failing('returns 400 for a malformed JSON body', async () => {
+  // Regression: body-parser errors used to become 500 outside development.
+  test('returns 400 for a malformed JSON body', async () => {
     const res = await request(app)
       .post(`${api}/auth/login`)
       .set('Content-Type', 'application/json')
@@ -289,9 +300,11 @@ describe('POST /auth/refresh-token', () => {
 
   test('rejects a validly signed token that is not stored for the user', async () => {
     const user = await createUser();
-    const refreshToken = jwt.sign({ userId: user._id.toString() }, config.jwt.secret, {
-      expiresIn: '7d',
-    });
+    const refreshToken = jwt.sign(
+      { userId: user._id.toString(), type: 'refresh' },
+      config.jwt.refreshSecret,
+      { expiresIn: '7d' }
+    );
 
     const res = await request(app).post(`${api}/auth/refresh-token`).send({ refreshToken });
 
@@ -308,10 +321,8 @@ describe('POST /auth/refresh-token', () => {
     expectError(res, 401);
   });
 
-  // Milestone 2, scope item 2: tokens carry only { userId, iat, exp }, so a rotation within the
-  // same second re-issues the identical token and the "old" one keeps working. Tokens need a
-  // unique id (jti) so that rotation really invalidates the previous refresh token.
-  test.failing('a rotated refresh token cannot be reused', async () => {
+  // Regression: without a jti, a rotation in the same second re-issued the identical token.
+  test('a rotated refresh token cannot be reused', async () => {
     freezeTime();
     const user = await createUser();
     const { refreshToken } = (await login(user.email)).body.data;
@@ -366,10 +377,7 @@ describe('GET /auth/me', () => {
 
   test('returns 401 for an expired token', async () => {
     const user = await createUser();
-    const expired = jwt.sign(
-      { userId: user._id.toString(), exp: Math.floor(Date.now() / 1000) - 10 },
-      config.jwt.secret
-    );
+    const expired = signAccess(user, { exp: Math.floor(Date.now() / 1000) - 10 });
 
     const res = await request(app).get(`${api}/auth/me`).set('Authorization', `Bearer ${expired}`);
 
@@ -390,9 +398,7 @@ describe('GET /auth/me', () => {
     expectError(await request(app).get(`${api}/auth/me`).set(authHeader(user)), 401);
   });
 
-  // Milestone 2, scope item 1: access and refresh tokens are indistinguishable, so a
-  // refresh token is accepted by protect. Tokens need a `type` claim.
-  test.failing('rejects a refresh token used as an access token', async () => {
+  test('rejects a refresh token used as an access token', async () => {
     const user = await createUser();
     const { refreshToken } = (await login(user.email)).body.data;
 
@@ -403,9 +409,8 @@ describe('GET /auth/me', () => {
     expectError(res, 401);
   });
 
-  // Milestone 2, scope item 2: user JSON includes refreshTokens[], so login, /me and the
-  // admin user routes hand out live refresh tokens. Hide them from serialized users.
-  test.failing('does not expose refresh tokens', async () => {
+  // Regression: user JSON used to include the stored refresh tokens.
+  test('does not expose refresh tokens', async () => {
     const user = await createUser();
     await login(user.email);
 
@@ -483,11 +488,7 @@ describe('PATCH /auth/change-password', () => {
     const user = await createUser();
     const { refreshToken } = (await login(user.email)).body.data;
     // An access token issued before the change (protect compares iat in whole seconds).
-    const oldAccessToken = jwt.sign(
-      { userId: user._id.toString(), iat: Math.floor(Date.now() / 1000) - 5 },
-      config.jwt.secret,
-      { expiresIn: config.jwt.accessTokenExpiry }
-    );
+    const oldAccessToken = signAccess(user, { iat: Math.floor(Date.now() / 1000) - 5 });
 
     const res = await changePassword(user, {
       currentPassword: DEFAULT_PASSWORD,
@@ -496,8 +497,6 @@ describe('PATCH /auth/change-password', () => {
     });
 
     expect(res.status).toBe(200);
-    // Check the old session before logging in again: a login in the same second as the first
-    // one re-issues a byte-identical refresh token (no jti yet, Milestone 2 scope item 2).
     expectError(await request(app).post(`${api}/auth/refresh-token`).send({ refreshToken }), 401);
     expectError(
       await request(app).get(`${api}/auth/me`).set('Authorization', `Bearer ${oldAccessToken}`),
@@ -583,7 +582,7 @@ describe('POST /auth/logout-all', () => {
     const res = await request(app).post(`${api}/auth/logout-all`).set(authHeader(user));
 
     expect(res.status).toBe(200);
-    expect((await User.findById(user._id)).refreshTokens).toHaveLength(0);
+    expect(await UserRepository.getSessions(user._id)).toHaveLength(0);
     for (const refreshToken of [first, second]) {
       expectError(await request(app).post(`${api}/auth/refresh-token`).send({ refreshToken }), 401);
     }
@@ -595,189 +594,72 @@ describe('POST /auth/logout-all', () => {
 });
 
 // =====================================================================
-// Password reset (placeholder endpoints)
+// Sessions
 // =====================================================================
-describe('POST /auth/forgot-password', () => {
-  // Milestone 2, scope item 7: the endpoint is a placeholder that throws (500). It must
-  // answer 200 with the same body whether or not the email is registered.
-  test.failing('answers the same way for known and unknown emails', async () => {
+describe('sessions', () => {
+  test('keeps at most MAX_SESSIONS_PER_USER sessions, dropping the oldest', async () => {
     const user = await createUser();
+    const tokens = [];
+    for (let i = 0; i < config.auth.maxSessionsPerUser + 1; i += 1) {
+      tokens.push((await login(user.email)).body.data.refreshToken);
+    }
 
-    const known = await request(app).post(`${api}/auth/forgot-password`).send({ email: user.email });
-    const unknown = await request(app)
-      .post(`${api}/auth/forgot-password`)
-      .send({ email: 'nobody@example.com' });
+    expect(await UserRepository.getSessions(user._id)).toHaveLength(config.auth.maxSessionsPerUser);
+    const refresh = (refreshToken) =>
+      request(app).post(`${api}/auth/refresh-token`).send({ refreshToken });
+    expectError(await refresh(tokens[0]), 401);
+    expect((await refresh(tokens[tokens.length - 1])).status).toBe(200);
+  });
 
-    expect(known.status).toBe(200);
-    expect(unknown.status).toBe(200);
-    expect(unknown.body).toEqual(known.body);
+  test('two parallel refreshes with the same token: exactly one succeeds', async () => {
+    const user = await createUser();
+    const { refreshToken } = (await login(user.email)).body.data;
+
+    const results = await Promise.all(
+      [1, 2].map(() => request(app).post(`${api}/auth/refresh-token`).send({ refreshToken }))
+    );
+
+    expect(results.map((r) => r.status).sort()).toEqual([200, 401]);
+    expect(await UserRepository.getSessions(user._id)).toHaveLength(1);
+  });
+
+  test('a refresh token signed with the access secret is rejected', async () => {
+    const user = await createUser();
+    const forged = jwt.sign({ userId: user._id.toString(), type: 'refresh' }, config.jwt.secret);
+
+    const res = await request(app).post(`${api}/auth/refresh-token`).send({ refreshToken: forged });
+
+    expectError(res, 401);
   });
 });
 
 // =====================================================================
-// /admin
+// optionalAuth (not mounted on a route yet)
 // =====================================================================
-describe('admin routes', () => {
-  let admin;
+describe('optionalAuth', () => {
+  const probe = express();
+  probe.get('/probe', optionalAuth, (req, res) => res.json({ userId: req.user ? req.user._id : null }));
 
-  beforeEach(async () => {
-    admin = await createUser({ role: 'admin' });
+  test('attaches the user for a valid access token', async () => {
+    const user = await createUser();
+
+    const res = await request(probe).get('/probe').set(authHeader(user));
+
+    expect(res.body.userId).toBe(user._id.toString());
   });
 
-  const get = (path, user = admin) => request(app).get(`${api}/admin${path}`).set(authHeader(user));
-  const patch = (path, user = admin) =>
-    request(app).patch(`${api}/admin${path}`).set(authHeader(user));
+  test('ignores a refresh token', async () => {
+    const user = await createUser();
+    const { refreshToken } = (await login(user.email)).body.data;
 
-  describe('access control', () => {
-    test('returns 401 without a token', async () => {
-      expectError(await request(app).get(`${api}/admin/dashboard`), 401);
-    });
+    const res = await request(probe).get('/probe').set('Authorization', `Bearer ${refreshToken}`);
 
-    test.each(['customer', 'cinema_manager'])('returns 403 for a %s', async (role) => {
-      const user = await createUser({ role });
-
-      expectError(await get('/dashboard', user), 403);
-    });
+    expect(res.body.userId).toBeNull();
   });
 
-  test('GET /dashboard returns user statistics by role', async () => {
-    await createUser();
-    await createUser({ isActive: false });
+  test('continues anonymously without a token', async () => {
+    const res = await request(probe).get('/probe');
 
-    const res = await get('/dashboard');
-
-    expect(res.status).toBe(200);
-    const customers = res.body.data.statistics.find((s) => s._id === 'customer');
-    expect(customers).toMatchObject({ count: 2, active: 1 });
-  });
-
-  describe('GET /users', () => {
-    test('lists users with pagination metadata', async () => {
-      await createUser();
-      await createUser();
-
-      const res = await get('/users?page=1&limit=2');
-
-      expect(res.status).toBe(200);
-      expect(res.body.data.data).toHaveLength(2);
-      expect(res.body.data.pagination).toMatchObject({
-        page: 1,
-        limit: 2,
-        total: 3,
-        totalPages: 2,
-        hasNextPage: true,
-        hasPrevPage: false,
-      });
-    });
-
-    test('filters by role', async () => {
-      await createUser();
-      const manager = await createUser({ role: 'cinema_manager' });
-
-      const res = await get('/users?role=cinema_manager');
-
-      expect(res.status).toBe(200);
-      expect(res.body.data.data.map((u) => u._id)).toEqual([manager._id.toString()]);
-    });
-
-    // Milestone 2, scope item 4: the soft-delete find hook hides inactive users.
-    test.failing('filters inactive users with isActive=false', async () => {
-      await createUser();
-      const inactive = await createUser({ isActive: false });
-
-      const res = await get('/users?isActive=false');
-
-      expect(res.status).toBe(200);
-      expect(res.body.data.data.map((u) => u._id)).toEqual([inactive._id.toString()]);
-    });
-
-    // Milestone 2, scope item 4: paginate counts with countDocuments, which skips the
-    // soft-delete hook, so `total` includes users that `data` leaves out.
-    test.failing('reports a total consistent with the returned users', async () => {
-      await createUser();
-      await createUser({ isActive: false });
-
-      const res = await get('/users?limit=50');
-
-      expect(res.status).toBe(200);
-      expect(res.body.data.pagination.total).toBe(res.body.data.data.length);
-    });
-  });
-
-  describe('GET /users/:id', () => {
-    test('returns the user', async () => {
-      const user = await createUser();
-
-      const res = await get(`/users/${user._id}`);
-
-      expect(res.status).toBe(200);
-      expect(res.body.data.user.email).toBe(user.email);
-    });
-
-    test('returns 404 for an unknown id', async () => {
-      expectError(await get('/users/64b000000000000000000000'), 404);
-    });
-
-    test('rejects a malformed id as a client error', async () => {
-      const res = await get('/users/not-an-id');
-
-      // 400 today (CastError); Milestone 2 adds Joi id validation, which may answer 422.
-      expect([400, 422]).toContain(res.status);
-    });
-
-    // Milestone 2, scope item 4: the soft-delete find hook hides inactive users from admins.
-    test.failing('returns an inactive user', async () => {
-      const user = await createUser({ isActive: false });
-
-      const res = await get(`/users/${user._id}`);
-
-      expect(res.status).toBe(200);
-    });
-  });
-
-  describe('PATCH /users/:id/deactivate and /activate', () => {
-    test('deactivating a user blocks their login and token', async () => {
-      const user = await createUser();
-
-      const res = await patch(`/users/${user._id}/deactivate`);
-
-      expect(res.status).toBe(200);
-      expect(res.body.data.user.isActive).toBe(false);
-      expectError(await login(user.email), 401);
-      expectError(await request(app).get(`${api}/auth/me`).set(authHeader(user)), 401);
-    });
-
-    // Milestone 2, scope item 4: activateAccount goes through the soft-delete find hook,
-    // so it cannot find the inactive user and answers 404.
-    test.failing('activating an inactive user restores their access', async () => {
-      const user = await createUser({ isActive: false });
-
-      const res = await patch(`/users/${user._id}/activate`);
-
-      expect(res.status).toBe(200);
-      expect(res.body.data.user.isActive).toBe(true);
-      expect((await login(user.email)).status).toBe(200);
-    });
-  });
-
-  describe('GET /users/search', () => {
-    // Milestone 2, scope item 5: /users/:id is registered first and captures "search".
-    test.failing('finds users by name or email', async () => {
-      const sita = await createUser({ firstName: 'Sita' });
-      await createUser({ firstName: 'Gita' });
-
-      const res = await get('/users/search?q=sita');
-
-      expect(res.status).toBe(200);
-      expect(res.body.data.users.map((u) => u._id)).toEqual([sita._id.toString()]);
-    });
-
-    // Milestone 2, scope item 5: the query is passed to new RegExp() unescaped.
-    test.failing('treats regex characters in the query literally', async () => {
-      const res = await get('/users/search?q=(');
-
-      expect(res.status).toBe(200);
-      expect(res.body.data.users).toEqual([]);
-    });
+    expect(res.body.userId).toBeNull();
   });
 });

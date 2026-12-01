@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const softDelete = require('./plugins/softDelete');
 
 /** [longitude, latitude] within valid ranges. */
 const isLngLat = (value) =>
@@ -253,13 +254,8 @@ cinemaSchema.pre('save', function (next) {
   next();
 });
 
-// Default query: only active cinemas
-cinemaSchema.pre(/^find/, function (next) {
-  if (!this.getOptions().includeInactive) {
-    this.find({ isActive: { $ne: false } });
-  }
-  next();
-});
+// Soft delete: find*/countDocuments hide inactive cinemas unless { includeInactive: true }
+cinemaSchema.plugin(softDelete);
 
 // =====================================
 // Instance Methods
